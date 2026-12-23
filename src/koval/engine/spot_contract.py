@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import FunctionType
 from typing import Protocol
 
 from koval.engine.broker import BrokerFill, BrokerOrderAck, BrokerOrderIntent, ProtectiveOrderIntent
+from koval.engine.run_identity import _source_function, _source_function_matches
 
 SPOT_TESTNET = "binance_spot_testnet"
 SPOT_PRODUCTION = "binance_spot_live_internal"
 SPOT_TARGETS = frozenset({SPOT_TESTNET, SPOT_PRODUCTION})
+SPOT_ARCHIVE_INPUT_VERSION = "koval_spot_archive_input_v1"
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,92 @@ class SpotReconciliation:
     unknown_request_ids: tuple[str, ...] = ()
     base_free: str | None = None
     fees_complete: bool = False
+
+
+_JSON_PROJECTION_TYPES = (
+    SpotIdentity,
+    SpotFee,
+    SpotFill,
+    SpotProtection,
+    SpotReconciliation,
+    BrokerOrderIntent,
+    ProtectiveOrderIntent,
+)
+_JSON_CLASS_LAYOUTS = tuple(
+    (
+        kind,
+        kind.__mro__,
+        tuple(
+            (
+                base,
+                tuple(
+                    (name, value) for name, value in vars(base).items() if name != "__slotnames__"
+                ),
+            )
+            for base in kind.__mro__
+            if base is not object
+        ),
+    )
+    for kind in _JSON_PROJECTION_TYPES
+)
+_JSON_FIELD_LAYOUTS = tuple(
+    (
+        kind,
+        tuple(
+            (name, item, item.name, item._field_type, item.init)
+            for name, item in vars(kind)["__dataclass_fields__"].items()
+        ),
+    )
+    for kind in _JSON_PROJECTION_TYPES
+)
+_JSON_CLASS_FUNCTIONS = tuple(
+    (value, _source_function(value))
+    for _, _, layouts in _JSON_CLASS_LAYOUTS
+    for _, members in layouts
+    for _, value in members
+    if type(value) is FunctionType
+)
+
+
+def _spot_json_classes_original():
+    """Stronger handoff facts cannot cross replaced DTO behavior or fields."""
+    if any(
+        not _source_function_matches(function, source) for function, source in _JSON_CLASS_FUNCTIONS
+    ):
+        return False
+    for kind, mro, layouts in _JSON_CLASS_LAYOUTS:
+        if len(kind.__mro__) != len(mro) or any(
+            a is not b for a, b in zip(kind.__mro__, mro, strict=True)
+        ):
+            return False
+        for base, expected in layouts:
+            current = vars(base)
+            # copyreg may cache the empty slots list on these nonslotted DTOs.
+            slots = current.get("__slotnames__", ())
+            if (type(slots) is not tuple and type(slots) is not list) or len(slots):
+                return False
+            if len(current) - ("__slotnames__" in current) != len(expected):
+                return False
+            if any(name not in current or current[name] is not value for name, value in expected):
+                return False
+    for kind, expected in _JSON_FIELD_LAYOUTS:
+        current = vars(kind)["__dataclass_fields__"]
+        if (
+            type(current) is not dict
+            or any(type(key) is not str for key in current)
+            or tuple(current) != tuple(row[0] for row in expected)
+        ):
+            return False
+        for key, original, name, field_kind, init in expected:
+            if current[key] is not original:
+                return False
+            if (
+                original.name is not name
+                or original._field_type is not field_kind
+                or original.init is not init
+            ):
+                return False
+    return True
 
 
 class SpotBroker(Protocol):
@@ -206,6 +295,7 @@ def spot_execution_capabilities() -> dict:
         },
         "journal_version": "koval_runtime_journal_v1",
         "production_state_version": 2,
+        "production_archive_input_version": SPOT_ARCHIVE_INPUT_VERSION,
         "public_methods": [
             "spot_account",
             "spot_state",

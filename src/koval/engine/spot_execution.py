@@ -3,20 +3,139 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
+from decimal import Decimal
+from types import MethodType
 
 from koval.engine.broker import BrokerOrderIntent, ProtectiveOrderIntent
 from koval.engine.client_order_id import make_client_order_id
-from koval.engine.run_identity import content_sha256
-from koval.engine.spot_account import SpotLedger, decimal_value, spot_decimal_context
+from koval.engine.run_identity import (
+    _copy_native_data,
+    _native_copy_projection,
+    _native_deepcopy_is_source,
+    _native_json_projection_depth,
+    _owned_content_sha256,
+    _source_function,
+    _source_function_matches,
+    _source_owned_methods,
+    content_sha256,
+)
+from koval.engine.spot_account import (
+    _LEDGER_PREPARE,
+    SpotLedger,
+    decimal_value,
+    spot_decimal_context,
+)
 from koval.engine.spot_contract import (
     SPOT_PRODUCTION,
     SpotFee,
     SpotFill,
+    SpotIdentity,
     SpotProtection,
     SpotReconciliation,
+    _spot_json_classes_original,
 )
-from koval.engine.spot_control import SpotControls
+from koval.engine.spot_control import SpotControls, SpotPhasePending
+
+_NATIVE_EMITTER_SOURCE = None
+
+
+def _declare_native_emitter(owner_type, function):
+    """Bind the sole source owner along the existing import direction."""
+    global _NATIVE_EMITTER_SOURCE
+    if _NATIVE_EMITTER_SOURCE is None:
+        _NATIVE_EMITTER_SOURCE = (owner_type, _source_function(function))
+    elif not (
+        _NATIVE_EMITTER_SOURCE[0] is owner_type
+        and _source_function_matches(function, _NATIVE_EMITTER_SOURCE[1])
+    ):
+        raise RuntimeError("native Spot emitter source already declared")
+
+
+_PROJECTION_RECORDS = (
+    SpotIdentity,
+    SpotFee,
+    SpotFill,
+    SpotProtection,
+    SpotReconciliation,
+    BrokerOrderIntent,
+    ProtectiveOrderIntent,
+)
+
+
+def _projection_json_depth(value, *, _audit_free=False):
+    # The batch view owner checks class provenance before inspecting any live
+    # data. A late function-code audit must not invalidate that data.
+    if not _audit_free and not _spot_json_classes_original():
+        return None
+    return _native_json_projection_depth(
+        value, record_types=_PROJECTION_RECORDS, _audit_free=_audit_free
+    )
+
+
+def _projection_is_native(value, *, _audit_free=False):
+    """Select detached native projections without invoking unknown copy hooks.
+
+    This is only an optimization selector. Other types, cycles and deep inputs
+    keep the original asdict/deepcopy path and its acceptance/error behavior.
+    """
+    return _native_copy_projection(
+        value,
+        _audit_free=_audit_free,
+        record_types=(
+            SpotIdentity,
+            SpotFee,
+            SpotFill,
+            SpotProtection,
+            SpotReconciliation,
+            BrokerOrderIntent,
+            ProtectiveOrderIntent,
+        ),
+    )
+
+
+_NATIVE_PROJECTION_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def _asdict_native(value):
+    """Project an already proved native DTO graph with std-asdict semantics.
+
+    No memo: mutable aliases expand independently at every occurrence, just as
+    asdict does. All declared fields remain, including inherited/raw fields.
+    Unknown graphs must use asdict instead of entering this private helper.
+    """
+    kind = type(value)
+    if kind is str or kind is int or kind is float or kind is bool or value is None:
+        return value
+    if kind is dict:
+        return {
+            k if type(k) in _NATIVE_PROJECTION_SCALARS else _asdict_native(k): v
+            if type(v) in _NATIVE_PROJECTION_SCALARS
+            else _asdict_native(v)
+            for k, v in value.items()
+        }
+    if kind is list:
+        return [
+            item if type(item) in _NATIVE_PROJECTION_SCALARS else _asdict_native(item)
+            for item in value
+        ]
+    if kind is tuple:
+        return tuple(
+            item if type(item) in _NATIVE_PROJECTION_SCALARS else _asdict_native(item)
+            for item in value
+        )
+    return {
+        f.name: item
+        if type(item := getattr(value, f.name)) in _NATIVE_PROJECTION_SCALARS
+        else _asdict_native(item)
+        for f in fields(value)
+    }
+
+
+# Even atomic-aware stdlib versions recurse per scalar. Only an already proved
+# exact native graph may skip those calls; every compound occurrence still gets
+# its independent asdict projection, with the original recursion frame shape.
+_NATIVE_ASDICT = _asdict_native
 
 
 class SpotExecution:
@@ -26,7 +145,18 @@ class SpotExecution:
     retries. A reconciliation report is a host attestation, not venue transport.
     """
 
-    def __init__(self, broker, *, session_id, capital, binding, emit, account=None):
+    def __init__(
+        self,
+        broker,
+        *,
+        session_id,
+        capital,
+        binding,
+        emit,
+        account=None,
+        emit_owned=None,
+        admit_phase=None,
+    ):
         self.broker = broker
         self.session_id = session_id
         self.identity = broker.spot_identity
@@ -47,6 +177,7 @@ class SpotExecution:
         self.protection_acks = []
         self.order_acks = []
         self.emit = emit
+        self._emit_owned = emit_owned
         self.ledger = SpotLedger(self.identity, capital, account)
         self.intents: dict[str, BrokerOrderIntent] = {}
         self.protection_intents: list[ProtectiveOrderIntent] = []
@@ -57,6 +188,7 @@ class SpotExecution:
         self.halted = False
         self.uncertain = False
         self.flat_confirmed = False
+        self.dust_only = False
         self.close_attempted = False
         self.cancel_attempted: set[str] = set()
         self.persistence_failed = False
@@ -68,10 +200,32 @@ class SpotExecution:
         self.cycle_baseline = {"realized": "0", "fees": "0", "event_count": 0}
         self.restored = False
         self.controls = SpotControls(self)
+        self._admit_phase = admit_phase
 
-    def _write(self, kind, payload):
+    def _write(self, kind, payload, *, _owned_payload=False, _payload_json_depth=None):
         try:
-            self.emit(kind, deepcopy(payload))
+            if _payload_json_depth is not None and (
+                _owned_payload is not True or not _json_source_owner(self)
+            ):
+                _payload_json_depth = None
+            if _owned_payload and self._emit_owned is not None:
+                emitter = self._emit_owned
+                source = _NATIVE_EMITTER_SOURCE
+                if (
+                    _payload_json_depth is not None
+                    and source is not None
+                    and type(emitter) is MethodType
+                    and _source_function_matches(emitter.__func__, source[1])
+                    and _source_owned_methods(
+                        emitter.__self__, source[0], (), attributes=("_spot",)
+                    )
+                    and emitter.__self__._spot is self
+                ):
+                    emitter(kind, payload, _payload_json_depth=_payload_json_depth)
+                else:
+                    emitter(kind, payload)
+            else:
+                self.emit(kind, payload if _owned_payload else deepcopy(payload))
         except Exception:
             self.persistence_failed = True
             self._halt()
@@ -98,13 +252,26 @@ class SpotExecution:
             self.halt_reason = reason
         self._save()
 
-    def observe(self):
+    def _external_call(self, callback, *args):
+        """External callbacks cannot certify an engine-acknowledged phase."""
+        try:
+            return callback(*args)
+        except SpotPhasePending as exc:
+            if self.binding.get("phase_admission_profile") is not None:
+                self.persistence_failed = True
+                self._halt()
+                raise RuntimeError("external Spot callback cannot acknowledge pending") from exc
+            raise
+
+    def observe(self, *, poll_fills=None, reconcile_spot=None):
         """Consume attributable evidence without any place/cancel or evaluation."""
         if self.persistence_failed:
             raise RuntimeError("Spot storage failed; restore a fresh engine")
         try:
-            self._consume(self.broker.poll_fills(self.session_id))
-            report = self._report()
+            poll = self.broker.poll_fills if poll_fills is None else poll_fills
+            self._consume(self._external_call(poll, self.session_id))
+            report = self._report() if reconcile_spot is None else self._report(reconcile_spot)
+            was_ready = self.ready
             self.protection = None
             self.ready = False
             self.uncertain = bool(report.unknown_request_ids)
@@ -117,6 +284,8 @@ class SpotExecution:
                     self.halted = True
                 else:
                     self.protection = report.protection
+                    # Reading a valid position is not a reason to stop trading.
+                    self.ready = was_ready
             elif self.flat_confirmed:
                 self.ready = True
             self._save()
@@ -125,25 +294,79 @@ class SpotExecution:
             raise
 
     def _save(self):
-        self._write("spot_state", self.export_state())
+        depth = (
+            self._native_state_projection(_json_depth=True) if _json_source_owner(self) else None
+        )
+        if depth is not None:
+            self._write(
+                "spot_state",
+                self.export_state(_native=True, _json_depth=depth),
+                _owned_payload=True,
+                _payload_json_depth=depth,
+            )
+            return
+        native = self._native_state_projection()
+        self._write("spot_state", self.export_state(_native=native), _owned_payload=native)
 
-    def observation_hash(self):
-        report = asdict(self.last_report) if self.last_report else None
+    def observation_hash(self, *, _native=None, _vectors=None, _json_depth=None, _audit_free=False):
+        if _native is None and _json_source_owner(self):
+            _json_depth = self._native_state_projection(_json_depth=True)
+            if _json_depth is not None:
+                _native = True
+        if _native is None:
+            _native = (
+                self._emit_owned is not None
+                and type(self.cancel_attempted) is set
+                and _projection_is_native(
+                    (
+                        self.context,
+                        self.last_report,
+                        self.intents,
+                        self.ledger.events,
+                        self.protection_intents,
+                        self._close_id,
+                        tuple(self.cancel_attempted),
+                    )
+                )
+            )
+        report = self.last_report
+        project = _NATIVE_ASDICT if _native else asdict
+        if _native and type(report) is SpotReconciliation:
+            # Project the excluded vector out before asdict traverses it. Keep
+            # the original path for subclasses with their own construction rules.
+            report = replace(report, fills=())
+        report = project(report) if report else None
         if report:
             # Acquisition revision changes on reads, financial/order facts do not.
             report.pop("revision")
             report.pop("fills")
-        return content_sha256(
-            {
-                "context": self.context,
-                "report": report,
-                "intents": [asdict(i) for i in self.intents.values()],
-                "events": [asdict(f) for f in self.ledger.events.values()],
-                "protection_intents": [asdict(i) for i in self.protection_intents],
-                "close_id": self._close_id,
-                "cancel_attempted": sorted(self.cancel_attempted),
-            }
-        )
+        hasher = _owned_content_sha256 if _native else content_sha256
+        preimage = {
+            "context": self.context,
+            "report": report,
+            "intents": _vectors["intents"]
+            if _native and _vectors is not None
+            else [project(i) for i in self.intents.values()],
+            "events": _vectors["events"]
+            if _native and _vectors is not None
+            else [project(f) for f in self.ledger.events.values()],
+            "protection_intents": _vectors["protection_intents"]
+            if _native and _vectors is not None
+            else [project(i) for i in self.protection_intents],
+            "close_id": self._close_id,
+            "cancel_attempted": sorted(self.cancel_attempted),
+        }
+        if _audit_free:
+            return hasher(preimage, _native=True)
+        if _native and _json_depth is not None:
+            return hasher(preimage, _native_depth=_json_depth)
+        return hasher(preimage)
+
+    @spot_decimal_context
+    def affordable(self, intent: BrokerOrderIntent) -> bool:
+        """Local cash check at the decision price; no venue price is implied."""
+        quantity = decimal_value(intent.quantity, positive=True)
+        return quantity * decimal_value(intent.price, positive=True) <= self.ledger.cash
 
     @spot_decimal_context
     def submit(self, intent: BrokerOrderIntent):
@@ -180,7 +403,7 @@ class SpotExecution:
             self.intents[intent.client_order_id] = deepcopy(intent)
             self.entry_id = intent.client_order_id
             self.pending = True
-            ack = self.broker.submit_entry(intent)
+            ack = self._external_call(self.broker.submit_entry, intent)
             self._ack(ack, intent)
             if ack.status == "rejected":
                 self._halt()
@@ -212,9 +435,12 @@ class SpotExecution:
         return None
 
     @spot_decimal_context
-    def _consume(self, fills):
+    def _consume(self, fills, *, _incomplete=None):
         # Hosts order execution deltas causally. Zero-quantity OCO terminal
         # events may precede the sibling execution in the same batch.
+        # One order commonly fills across several trades. Only an order whose
+        # last delta in this batch is not "filled" is actually left incomplete.
+        incomplete = set() if _incomplete is None else _incomplete
         for fill in fills:
             if (
                 not isinstance(fill, SpotFill)
@@ -245,20 +471,31 @@ class SpotExecution:
             if fill.role == "entry":
                 intent = self.intents[fill.client_order_id]
                 stop = intent.stop_price
-                total = sum(
-                    decimal_value(f.quantity or "0")
-                    for f in self.ledger.events.values()
-                    if f.client_order_id == fill.client_order_id
-                ) + decimal_value(fill.quantity or "0")
+                total = self.ledger.entry_quantity(fill.client_order_id) + decimal_value(
+                    fill.quantity or "0"
+                )
                 if total > decimal_value(intent.quantity):
                     raise ValueError("Spot entry exceeds requested quantity")
             # Validate atomically before the durable event and the live account.
-            candidate = deepcopy(self.ledger)
-            candidate.apply(fill, stop_price=stop)
-            self._write("fill", asdict(fill))
-            self.ledger.apply(fill, stop_price=stop)
-            if self.production and fill.status == "partial":
-                self.halted = True
+            plan = self.ledger._prepare(fill, stop_price=stop)
+            # Preparation proved this actual snapshot; no callback or mutable
+            # source access intervenes before the immediate native projection.
+            native = self._emit_owned is not None and plan.native
+            project = _NATIVE_ASDICT if native else asdict
+            self._write("fill", project(plan.fill), _owned_payload=native)
+            try:
+                self.ledger._commit(plan)
+            except Exception:
+                # An acknowledged fill cannot safely be consumed again after
+                # a failed or stale live transition. Recover a fresh instance.
+                self.persistence_failed = True
+                self._halt()
+                raise
+            if decimal_value(fill.quantity or "0") and (self.production or fill.role == "entry"):
+                if fill.status == "filled":
+                    incomplete.discard(fill.client_order_id)
+                else:
+                    incomplete.add(fill.client_order_id)
             if any(
                 fee.asset not in {self.identity.base_asset, self.identity.quote_asset}
                 and decimal_value(fee.quantity)
@@ -273,11 +510,44 @@ class SpotExecution:
                     < decimal_value(intent.target_price)
                 ):
                     self._outside_bracket = True
-                if fill.status != "filled":
-                    self.halted = True
+        if incomplete and _incomplete is None:
+            self.halted = True
 
-    def _report(self):
-        report = self.broker.reconcile_spot(self.session_id, list(self.intents.values()))
+    def _only_dust(self, report):
+        """Inventory under the venue's verified step cannot be sold; it is not flat.
+
+        The step comes from this cycle's acknowledged protection. Without one,
+        a remainder stays ordinary unprotected exposure.
+        """
+        intent = self.protection_intents[-1] if self.protection_intents else None
+        ack = self.protection_acks[-1] if self.protection_acks else None
+        if (
+            not ack
+            or intent is None
+            or intent.entry_client_order_id != self.entry_id
+            or not self.ledger.quantity
+            or report.open_order_ids
+            or self.pending
+            or report.unknown_request_ids
+            or not _native_copy_projection(ack, finite=True)
+        ):
+            return False
+        try:
+            protection = SpotProtection(**ack)
+            _, _, step = self._protection_terms(
+                protection,
+                (protection.stop_client_order_id, protection.target_client_order_id),
+                coverage_quantity=decimal_value(intent.quantity, positive=True),
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            # Receipt history includes rejected ACKs. They remain archived but
+            # cannot justify skipping ordinary containment of held inventory.
+            return False
+        return bool(step and self.ledger.quantity < step)
+
+    def _report(self, reconcile_spot=None):
+        read = self.broker.reconcile_spot if reconcile_spot is None else reconcile_spot
+        report = self._external_call(read, self.session_id, list(self.intents.values()))
         if (
             not isinstance(report, SpotReconciliation)
             or report.identity != self.identity
@@ -355,23 +625,46 @@ class SpotExecution:
             and not self.pending
             and not report.unknown_request_ids
         )
-        self._write("spot_reconciliation", asdict(report))
-        self.last_report = deepcopy(report)
-        if self.flat_confirmed:
+        self._record_report(report)
+        self.dust_only = self._only_dust(report)
+        if self.dust_only:
+            self.halted = True
+        if self.flat_confirmed or self.dust_only:
             self._complete_trade()
         return report
 
-    def reconcile(self):
+    def _record_report(self, report):
+        # Fill callbacks have finished. Select against the current full report,
+        # without reusing a proof acquired before arbitrary callback code.
+        depth = _projection_json_depth(report) if _json_source_owner(self) else None
+        native = depth is not None or (
+            self._emit_owned is not None and _projection_is_native(report)
+        )
+        project = _NATIVE_ASDICT if native else asdict
+        if depth is not None:
+            self._write(
+                "spot_reconciliation",
+                project(report),
+                _owned_payload=True,
+                _payload_json_depth=depth,
+            )
+        else:
+            self._write("spot_reconciliation", project(report), _owned_payload=native)
+        self.last_report = deepcopy(report)
+
+    def reconcile(self, *, reconcile_spot=None):
         """Read-only restoration gate; it never submits or repairs orders."""
         if self.persistence_failed:
             raise RuntimeError("Spot storage failed; restore a fresh engine")
         try:
-            report = self._report()
+            report = self._report() if reconcile_spot is None else self._report(reconcile_spot)
             if self.production and report.unknown_request_ids:
                 raise RuntimeError("Spot request outcome unknown; observation required")
             if self.pending:
                 raise RuntimeError("Spot entry pending; cancel/reconcile before resume")
-            if self.ledger.quantity:
+            if self.dust_only:
+                self.protection = None
+            elif self.ledger.quantity:
                 self._validate_protection(report.protection, report.open_order_ids)
                 self.protection = report.protection
             elif report.open_order_ids:
@@ -393,7 +686,7 @@ class SpotExecution:
             self.observe()
             return
         try:
-            self._consume(self.broker.poll_fills(self.session_id))
+            self._consume(self._external_call(self.broker.poll_fills, self.session_id))
             report = self._report()
             if self.production and report.unknown_request_ids:
                 raise RuntimeError("Spot request outcome unknown; observation required")
@@ -403,7 +696,12 @@ class SpotExecution:
                     if client_id not in self.cancel_attempted:
                         self._write("spot_cancel_entry", {"client_order_id": client_id})
                         self.cancel_attempted.add(client_id)
-                        self.broker.cancel_entry(self.identity.symbol, self.session_id, client_id)
+                        self._external_call(
+                            self.broker.cancel_entry,
+                            self.identity.symbol,
+                            self.session_id,
+                            client_id,
+                        )
                 report = self._report()
                 if self.production and report.unknown_request_ids:
                     raise RuntimeError("Spot cancellation outcome unknown; observation required")
@@ -415,6 +713,8 @@ class SpotExecution:
             if self.ledger.quantity == 0:
                 if report.open_order_ids:
                     raise RuntimeError("Spot terminal orders are not reconciled")
+                self.protection = None
+            elif self.dust_only:
                 self.protection = None
             elif self._outside_bracket:
                 self.close()
@@ -441,7 +741,7 @@ class SpotExecution:
             raise
 
     @spot_decimal_context
-    def _validate_protection(self, protection, open_order_ids):
+    def _protection_terms(self, protection, open_order_ids, *, coverage_quantity):
         if not isinstance(protection, SpotProtection) or not self.protection_intents:
             raise RuntimeError("Spot linked protection unavailable")
         self._validate_context(protection.context)
@@ -477,11 +777,17 @@ class SpotExecution:
         dust = decimal_value(protection.dust_quantity)
         step = decimal_value(protection.quantity_step)
         if (
-            quantity + dust != self.ledger.quantity
+            quantity + dust != coverage_quantity
             or (step and (quantity % step != 0 or dust >= step))
             or (dust and (not protection.dust_reason or not step))
         ):
             raise RuntimeError("Spot protection does not cover confirmed net inventory")
+        return stop, dust, step
+
+    def _validate_protection(self, protection, open_order_ids):
+        stop, dust, _ = self._protection_terms(
+            protection, open_order_ids, coverage_quantity=self.ledger.quantity
+        )
         if dust:
             self.halted = True
         current = self.ledger.account.snapshot().open_position
@@ -523,11 +829,13 @@ class SpotExecution:
         self._write("spot_protection_intent", asdict(intent))
         self.protection_intents.append(intent)
         try:
-            ack = self.broker.place_spot_protection(intent)
+            ack = self._external_call(self.broker.place_spot_protection, intent)
             self._validate_context(ack.context)
             self._write("spot_protection_ack", asdict(ack))
             self.protection_acks.append(asdict(ack))
             self._validate_protection(ack, (ack.stop_client_order_id, ack.target_client_order_id))
+            if self._admit_phase is not None:
+                self._admit_phase("protection_confirmation")
             # Reconciliation may already contain executions newer than the receipt.
             report = self._report()
             if self.production and report.unknown_request_ids:
@@ -539,6 +847,8 @@ class SpotExecution:
             if report.protection.order_list_id != ack.order_list_id:
                 raise RuntimeError("Spot protection acknowledgement disagrees with reconciliation")
             self.protection = report.protection
+        except SpotPhasePending:
+            raise
         except Exception:
             if not self.persistence_failed:
                 self.close()
@@ -553,16 +863,18 @@ class SpotExecution:
         if self.controls.terminal:
             return
         try:
+            if self._admit_phase is not None:
+                self._admit_phase("pre_close")
             if self.production:
                 # Resolve unknown lists/requests by original identities before
                 # allowing any cancellation or SELL.
                 before = self._report()
                 if before.unknown_request_ids:
                     raise RuntimeError("Spot request outcome unknown; closure unconfirmed")
-            if not self.close_attempted:
+            if not self.close_attempted and not self.dust_only:
                 self._write("spot_cancel_all", {"symbol": self.identity.symbol})
                 self.close_attempted = True
-                self.broker.cancel_all(self.identity.symbol, self.session_id)
+                self._external_call(self.broker.cancel_all, self.identity.symbol, self.session_id)
             report = self._report()
             if (
                 self.pending
@@ -570,7 +882,7 @@ class SpotExecution:
                 or (self.production and report.unknown_request_ids)
             ):
                 raise RuntimeError("Spot cancellation unconfirmed; closure unconfirmed")
-            if self.flat_confirmed:
+            if self.flat_confirmed or self.dust_only:
                 self.protection = None
                 self.uncertain = False
                 self._save()
@@ -596,10 +908,12 @@ class SpotExecution:
                 self._write("order_intent", asdict(intent))
                 self.intents[client_id] = intent
                 self._close_id = client_id
-                self._ack(self.broker.submit_exit(intent), intent)
-            self._consume(self.broker.poll_fills(self.session_id))
+                self._ack(self._external_call(self.broker.submit_exit, intent), intent)
+                if self._admit_phase is not None:
+                    self._admit_phase("exit_observation")
+            self._consume(self._external_call(self.broker.poll_fills, self.session_id))
             report = self._report()
-            if not self.flat_confirmed:
+            if not self.flat_confirmed and not self.dust_only:
                 raise RuntimeError("Spot closure unconfirmed")
             self.protection = None
             self.uncertain = False
@@ -651,50 +965,199 @@ class SpotExecution:
             "reason": sells[-1].role,
             "entry_timestamp_ms": buys[0].timestamp_ms,
             "exit_timestamp_ms": sells[-1].timestamp_ms,
-            "flat_confirmed": True,
+            "flat_confirmed": self.flat_confirmed,
         }
         self._write("trade", record)
         self.closed_entries.add(self.entry_id)
 
-    def export_state(self):
-        return deepcopy(
-            {
-                "version": 2 if self.production else 1,
-                "identity": asdict(self.identity),
-                "session_id": self.session_id,
-                "capital": str(self.ledger.capital),
-                "binding": self.binding,
-                "intents": [asdict(i) for i in self.intents.values()],
-                "protection_intents": [asdict(i) for i in self.protection_intents],
-                "events": [asdict(f) for f in self.ledger.events.values()],
-                "entry_id": self.entry_id,
-                "halted": self.halted,
-                "uncertain": self.uncertain,
-                "close_attempted": self.close_attempted,
-                "cancel_attempted": sorted(self.cancel_attempted),
-                "last_revision": self.last_revision,
-                "close_id": self._close_id,
-                "closed_entries": sorted(self.closed_entries),
-                "cycle_baseline": self.cycle_baseline,
-                **(
-                    {
-                        "context": self.context,
-                        "halt_reason": self.halt_reason,
-                        "pending": self.pending,
-                        "protection": asdict(self.protection) if self.protection else None,
-                        "protection_acks": self.protection_acks,
-                        "order_acks": self.order_acks,
-                        "last_report": asdict(self.last_report) if self.last_report else None,
-                        "outside_bracket": self._outside_bracket,
-                        "observation_hash": self.observation_hash(),
-                        "disposal_attempts": self.controls.disposals,
-                        "terminal": self.controls.terminal,
-                    }
-                    if self.production
-                    else {}
+    def _native_state_projection(
+        self, *, _json_depth=False, _require_legacy_emitter=True, _audit_free=False
+    ):
+        if (
+            (_require_legacy_emitter and self._emit_owned is None)
+            or type(self.cancel_attempted) is not set
+            or type(self.closed_entries) is not set
+        ):
+            return None if _json_depth else False
+        if _json_depth:
+            # These regions remain raw in export/hash. DTO eligibility applies
+            # only to fields that actually pass through the native projector.
+            raw = (
+                self.session_id,
+                self.binding,
+                self.entry_id,
+                self.halted,
+                self.uncertain,
+                self.close_attempted,
+                tuple(self.cancel_attempted),
+                self.last_revision,
+                self._close_id,
+                tuple(self.closed_entries),
+                self.cycle_baseline,
+                self.context,
+                self.halt_reason,
+                self.pending,
+                self.protection_acks,
+                self.order_acks,
+                self._outside_bracket,
+                self.controls.disposals,
+                self.controls.terminal,
+            )
+            raw_depth = _native_json_projection_depth(raw, _audit_free=_audit_free)
+            if raw_depth is None:
+                return None
+            projected_depth = _projection_json_depth(
+                (
+                    self.identity,
+                    self.intents,
+                    self.protection_intents,
+                    self.ledger.events,
+                    self.protection,
+                    self.last_report,
                 ),
-            }
+                _audit_free=_audit_free,
+            )
+            return None if projected_depth is None else max(raw_depth, projected_depth)
+        sources = (
+            self.identity,
+            self.session_id,
+            self.binding,
+            self.intents,
+            self.protection_intents,
+            self.ledger.events,
+            self.entry_id,
+            self.halted,
+            self.uncertain,
+            self.close_attempted,
+            tuple(self.cancel_attempted),
+            self.last_revision,
+            self._close_id,
+            tuple(self.closed_entries),
+            self.cycle_baseline,
         )
+        if self.production:
+            sources += (
+                self.context,
+                self.halt_reason,
+                self.pending,
+                self.protection,
+                self.protection_acks,
+                self.order_acks,
+                self.last_report,
+                self._outside_bracket,
+                self.controls.disposals,
+                self.controls.terminal,
+            )
+        return (
+            _projection_is_native(sources, _audit_free=True)
+            if _audit_free
+            else _projection_is_native(sources)
+        )
+
+    def export_state(self, *, _native=None, _json_depth=None, _audit_free=False):
+        # Check original sources before asdict: opaque deepcopy hooks can return
+        # borrowed native containers. Unknown shapes retain the complete legacy
+        # projection and outer deepcopy, including its hook ordering.
+        if _native is None:
+            if _json_source_owner(self):
+                _json_depth = self._native_state_projection(_json_depth=True)
+            _native = _json_depth is not None or self._native_state_projection()
+        project = _NATIVE_ASDICT if _native else asdict
+        copied = _copy_native_data if _audit_free else deepcopy
+        # Only this proved native, callback-free export reuses detached vectors
+        # in its own read-only hash preimage. Nothing is cached across calls.
+        vectors = (
+            {
+                "intents": [project(i) for i in self.intents.values()],
+                "protection_intents": [project(i) for i in self.protection_intents],
+                "events": [project(f) for f in self.ledger.events.values()],
+            }
+            if _native and self.production
+            else None
+        )
+        state = {
+            "version": 2 if self.production else 1,
+            "identity": project(self.identity),
+            "session_id": self.session_id,
+            "capital": str(self.ledger.capital),
+            "binding": self.binding,
+            "intents": vectors["intents"]
+            if vectors is not None
+            else [project(i) for i in self.intents.values()],
+            "protection_intents": vectors["protection_intents"]
+            if vectors is not None
+            else [project(i) for i in self.protection_intents],
+            "events": vectors["events"]
+            if vectors is not None
+            else [project(f) for f in self.ledger.events.values()],
+            "entry_id": self.entry_id,
+            "halted": self.halted,
+            "uncertain": self.uncertain,
+            "close_attempted": self.close_attempted,
+            "cancel_attempted": sorted(self.cancel_attempted),
+            "last_revision": self.last_revision,
+            "close_id": self._close_id,
+            "closed_entries": sorted(self.closed_entries),
+            "cycle_baseline": self.cycle_baseline,
+            **(
+                {
+                    "context": self.context,
+                    "halt_reason": self.halt_reason,
+                    "pending": self.pending,
+                    "protection": project(self.protection) if self.protection else None,
+                    "protection_acks": self.protection_acks,
+                    "order_acks": self.order_acks,
+                    "last_report": project(self.last_report) if self.last_report else None,
+                    "outside_bracket": self._outside_bracket,
+                    "observation_hash": (
+                        self.observation_hash(
+                            _native=_native, _vectors=vectors, _json_depth=_json_depth
+                        )
+                        if _json_depth is not None
+                        else self.observation_hash(
+                            _native=_native, _vectors=vectors, _audit_free=True
+                        )
+                        if _audit_free
+                        else self.observation_hash(_native=_native, _vectors=vectors)
+                    ),
+                    "disposal_attempts": self.controls.disposals,
+                    "terminal": self.controls.terminal,
+                    **(
+                        {"phase_admission": copied(self.controls.phase_admission)}
+                        if self.binding.get("phase_admission_profile") is not None
+                        else {}
+                    ),
+                }
+                if self.production
+                else {}
+            ),
+        }
+        if not _native:
+            return deepcopy(state)
+        # asdict projections are detached on this proved native path. Copy only
+        # borrowed fields; keep all values and dictionary insertion order.
+        for key in (
+            "session_id",
+            "binding",
+            "entry_id",
+            "halted",
+            "uncertain",
+            "close_attempted",
+            "last_revision",
+            "close_id",
+            "cycle_baseline",
+            "context",
+            "halt_reason",
+            "pending",
+            "protection_acks",
+            "order_acks",
+            "outside_bracket",
+            "disposal_attempts",
+            "terminal",
+        ):
+            if key in state:
+                state[key] = copied(state[key])
+        return state
 
     def restore(self, state):
         """Restore durable facts only. A separate fresh reconcile is mandatory."""
@@ -719,6 +1182,8 @@ class SpotExecution:
             self.protection_acks = deepcopy(state["protection_acks"])
             self.controls.disposals = deepcopy(state["disposal_attempts"])
             self.controls.terminal = deepcopy(state["terminal"])
+            if self.binding.get("phase_admission_profile") is not None:
+                self.controls.phase_admission = deepcopy(state["phase_admission"])
             if state["protection"]:
                 self.protection = SpotProtection(**state["protection"])
         self._close_id = state["close_id"]
@@ -749,3 +1214,60 @@ class SpotExecution:
                 self.halted = True
         # Restart always halts additions. Reconciliation can recover protection;
         # only explicit flat resume can authorize new entries.
+
+
+_SPOT_JSON_METHODS = tuple(
+    (name, _source_function(vars(SpotExecution)[name]))
+    for name in ("_write", "export_state", "observation_hash", "_native_state_projection")
+)
+
+
+def _json_source_owner(self):
+    return (
+        _source_owned_methods(
+            self, SpotExecution, _SPOT_JSON_METHODS, attributes=_SPOT_JSON_ATTRIBUTES
+        )
+        and self._emit_owned is not None
+        and self.production is True
+        and _native_deepcopy_is_source(deepcopy)
+        and _source_owned_methods(
+            self.ledger,
+            SpotLedger,
+            (("_prepare", _LEDGER_PREPARE),),
+            attributes=("capital", "events"),
+        )
+        and type(self.ledger.capital) is Decimal
+        and _source_owned_methods(
+            self.controls, SpotControls, (), attributes=("disposals", "terminal")
+        )
+    )
+
+
+_SPOT_JSON_ATTRIBUTES = (
+    "_emit_owned",
+    "cancel_attempted",
+    "closed_entries",
+    "identity",
+    "session_id",
+    "binding",
+    "intents",
+    "protection_intents",
+    "ledger",
+    "entry_id",
+    "halted",
+    "uncertain",
+    "close_attempted",
+    "last_revision",
+    "_close_id",
+    "cycle_baseline",
+    "production",
+    "context",
+    "halt_reason",
+    "pending",
+    "protection",
+    "protection_acks",
+    "order_acks",
+    "last_report",
+    "_outside_bracket",
+    "controls",
+)

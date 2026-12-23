@@ -15,7 +15,10 @@ from koval.exchanges.ohlcv_cache import OhlcvCache
 
 
 def _load_graph(path: str) -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise json.JSONDecodeError("top-level value must be an object", "", 0)
+    return payload
 
 
 def _cmd_blocks(args: argparse.Namespace) -> int:

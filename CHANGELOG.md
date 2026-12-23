@@ -6,6 +6,137 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.9] - 2026-12-23
+
+### Added
+
+- Optional `spot_testnet_entry_admission` callback for an explicitly injected
+  Spot Testnet broker with a synchronous archive. It receives a detached proposed
+  intent before any entry decision or intent is recorded. `False` records
+  `no_entry` with reason `entry_market_not_ready` and leaves later bars free to
+  enter; a non-bool result or an exception fails closed before any broker call.
+- Experimental complete batch archive reconstruction from authoritative native
+  records/head through the original financial verifier. Preserves canonical
+  archive identity and recorded controls; incomplete prefixes remain separate.
+- Experimental batch execution-state DATA port for host baseline and inspection
+  reads, including during synchronous byte acknowledgements. It retains the
+  original engine's facts and previous acknowledged head, refuses opaque inputs
+  and owner/state changes, and does not replace full archive export or restore.
+- Experimental optional phase-admission v2 records deferred candles when their
+  financial observation budget is pending. Input is retained once, strategy
+  decisions are not replayed, entries stay halted and account marks stay stale
+  until observation. Original phase v1 and finalization behavior are preserved.
+- Experimental, explicitly selected production phase admission before close,
+  after protection ACK, and after SELL ACK. Durable inhibited pending results
+  preserve original attempts and full archive/restore facts. Host rate allocation
+  and app adoption remain separate. The explicit batch-observation combination
+  retains native phase heads, mandatory state ACKs, original public controls and
+  linked full/prefix recovery with new entries inhibited. Legacy batch-only
+  recovery stays read-only; unsupported interrupted control tails stay refused.
+- Optional synchronous per-observation production record sink. Its engine,
+  thread and invocation lifetime retain original archive/journal ACK ordering;
+  old delivery callbacks cannot borrow another call. Constructor defaults and
+  Testnet behavior are unchanged; asynchronous acknowledgements are refused.
+- Optional paired poll and reconciliation callbacks for the same production
+  observation. They run once in order, with the original fill ACKs between
+  them, and expire with that serialized invocation. Default broker behavior and
+  original financial and report validation remain unchanged.
+- Complete immutable production Spot archive input with explicit byte/record/read
+  ceilings, original full journal and financial verification, and a separately
+  authoritative host hook. Public restore reuses the existing ledger/account,
+  retains full original segments and fences callback mutations before replay.
+  The dictionary API and entry-inhibited recovery semantics remain unchanged.
+
+### Fixed
+
+- Reuse immediate production JSON source proof across native report/state
+  handoffs while retaining complete records, hash definitions and independent
+  copies. Original methods, DTO definitions, copy dispatch and callback closure
+  checks preserve unsafe fallback and recursion behavior. Replaced handlers
+  keep their old signatures; no proof survives an opaque pre-journal hook.
+  Individual fills retain the complete original JSON selector: full-workload
+  measurements rejected the more expensive per-fill proof transfer.
+- Cover native export compatibility at selector audit boundaries, original
+  vector/empty-field transformations and projected-region recursion limits.
+  Selection and projection remain separate; a fused candidate failed parity.
+- Retain selector alias/audit and heap-class lifetime export regressions after
+  withdrawing a type-cache experiment. Its initial class retention changed
+  fallback output; the corrected candidate showed no useful full-workload gain.
+  The original 10000-event full-observe two-second criterion remains unmet.
+- Reject opaque typed-restore fence values before truth tests, arithmetic,
+  snapshot construction or equality, including journal context/checkpoint
+  fields and account state. Inspect owner types before dependent fields and
+  poison source-owned stored flags directly, never a rejected owner setter or
+  instance callback. The existing dictionary restore path is unchanged.
+- Stop treating an injected Spot order filled across several trades as a partial
+  fill. Only an order whose last delta in a batch is not `filled` latches entries.
+- Finish a trade whose exit leaves only sub-step dust: no further cancel or SELL,
+  no closure failure on Stop, an `on_trade` record with `flat_confirmed=False` and
+  additive `spot_account["dust_only"]`. Trade record keys are unchanged. Dust still
+  halts additions and never satisfies `closed_flat`.
+- Keep entries available after `observe_spot()` reads a valid protected position.
+- Refuse an unaffordable injected Spot signal before send with `ORDER_REJECTED`
+  `insufficient_margin`, as paper does, instead of ending the session.
+- Emit `SIGNAL_DETECTED` and `ORDER_PLACED` for injected Spot entries.
+- `koval validate` and `koval backtest` report a non-object JSON document instead
+  of raising `AttributeError`. `SECURITY.md` names the supported `0.12.x` series.
+- Validate injected Spot fills without copying accumulated ledgers or scanning
+  historical fills and cash entries for each delta. Gross entry quantities are
+  derived from committed events and rebuilt during the existing restore path.
+- Keep fill journal/callback acknowledgement ahead of live account mutation;
+  stale or failed prepared commits require restoration into a fresh instance.
+  Financial formulas, event/archive schemas and transport boundaries are unchanged.
+- Avoid expanding report fills that observation hashes exclude, and avoid
+  copying already detached state exports a second time before journal delivery.
+- Remove redundant native fill handoff copies while retaining callback/journal
+  isolation. Select from original DTO graphs; opaque copy hooks and subclasses
+  retain legacy delivery and complete export copying.
+- Specialize proved native Spot DTO projections without generic per-leaf copy
+  or recursive scalar dispatch, retaining every field, collection type/order,
+  atomic identity and independent aliases across supported Python versions.
+- Accelerate proved builtin journal/archive copies with a local binary roundtrip;
+  retain separate copy/ACK boundaries and legacy deepcopy for custom inputs.
+- Retain private native archive snapshots as detached internal bytes until
+  export. Public archives still contain every original record; an opaque record
+  permanently restores the current segment's original whole-list copy behavior.
+- Snapshot exact native Spot fills by copying their metadata and complete fee
+  tuple independently; reuse that immediate proof without rescanning the fill.
+- Fence prepared fills against ledger changes made by an opaque snapshot copy
+  hook, retaining the original revision and position before copying.
+- Require complete declared DTO layouts for native projections, including
+  nested records; instance field-declaration overrides retain legacy copying.
+- Hand detached native reconciliation projections directly to the existing
+  journal boundary, retaining its independent copies and acknowledgement.
+- Suppress observation-finally event publication after storage acknowledgement
+  failure, preserving the last acknowledged journal head and event identities.
+- Revalidate a recorded protection receipt before its quantity step can classify
+  residual inventory as dust. Rejected receipts remain in the original archive
+  and never suppress containment of an ordinary position.
+- Reuse complete detached native export vectors within the same observation
+  hash calculation, without a retained cache or changed hash/archive definition.
+- Avoid redundant JSON normalization for stable owned journal/hash inputs with
+  equivalent native encoding; retain the original conversion for custom values.
+- Validate native scalar leaves without recursive per-value dispatch, retaining
+  complete container/DTO ownership, finite-value checks and unsafe fallbacks.
+- Reuse a complete native journal-source proof for the immediate hash, while
+  preserving separate payload/context copies and the original hook fallback.
+
+### Compatibility and limits
+
+- The engine protocol remains 2, injected Spot Testnet remains v1 and production
+  Spot remains v2. Runtime dependencies, built-in factory modes and the sandbox
+  transport allowlist are unchanged. No production transport is added.
+- Injected Spot hosts see an additional `spot_account["dust_only"]` field and
+  additional `SIGNAL_DETECTED`, `ORDER_PLACED` and `ORDER_REJECTED` events without
+  opting in, and `spot_execution_capabilities()` gains
+  `production_archive_input_version`. Hosts that check exact key sets or event
+  types must admit them.
+- The batch-observation and phase-admission profiles are experimental, off unless
+  selected at construction, and not advertised by capability discovery. Their
+  interfaces may change in a later 0.12.x release.
+- Offline conformance does not establish application/plugin adoption,
+  authenticated venue acceptance, host crash durability or trading permission.
+
 ## [0.12.8] - 2026-10-29
 
 ### Added
@@ -542,7 +673,8 @@ First public release.
 - The MIT/GPL boundary is enforced by a test rather than by convention: no file in this package may import Backtrader.
 - Releases are published to PyPI through Trusted Publishing (OIDC) with PEP 740 attestations. No long-lived PyPI credential is used in CI.
 
-[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.8...HEAD
+[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...HEAD
+[0.12.9]: https://github.com/koval-finance/koval-engine/compare/v0.12.8...v0.12.9
 [0.12.8]: https://github.com/koval-finance/koval-engine/compare/v0.12.7...v0.12.8
 [0.12.7]: https://github.com/koval-finance/koval-engine/compare/v0.12.6...v0.12.7
 [0.12.6]: https://github.com/koval-finance/koval-engine/compare/v0.12.5...v0.12.6

@@ -83,6 +83,11 @@ class PlatformAccountState:
     def ledger(self) -> AccountLedger:
         return self._ledger
 
+    @property
+    def open_position(self) -> OpenPosition | None:
+        """Current immutable projection without computing historical cash totals."""
+        return self._position
+
     def on_bar(self, *, equity: float, timestamp_ms: int) -> None:
         equity = float(equity)
         day = int(timestamp_ms) // _MS_PER_DAY
@@ -146,6 +151,12 @@ class PlatformAccountState:
         This updates only the float projection, without recording cashflows or
         changing equity. It does not establish venue reconciliation or flatness.
         """
+        projected = self._validated_position_projection(position)
+        self._position = projected
+        self._margin_used = projected.margin
+
+    @staticmethod
+    def _validated_position_projection(position: OpenPosition) -> OpenPosition:
         if not isinstance(position, OpenPosition) or position.side not in {"buy", "sell"}:
             raise ValueError("invalid account position projection")
         values = (position.entry_price, position.quantity, position.current_stop, position.margin)
@@ -162,8 +173,7 @@ class PlatformAccountState:
             or margin < 0
         ):
             raise ValueError("invalid account position projection")
-        self._position = OpenPosition(position.side, entry_price, quantity, stop, margin)
-        self._margin_used = margin
+        return OpenPosition(position.side, entry_price, quantity, stop, margin)
 
     def on_stop_update(self, new_stop: float) -> None:
         """Mirror a confirmed protective-stop update in the account snapshot."""

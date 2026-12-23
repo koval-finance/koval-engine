@@ -17,6 +17,138 @@ from koval.engine.client_order_id import make_client_order_id
 from koval.engine.run_identity import content_sha256
 from koval.engine.spot_account import decimal_value, spot_decimal_context
 
+PHASE_ADMISSION_PROFILE = "koval_spot_phase_admission_v1"
+PHASE_ADMISSION_PHASES = frozenset({"pre_close", "protection_confirmation", "exit_observation"})
+BAR_PHASE_ADMISSION_PROFILE = "koval_spot_phase_admission_v2"
+PHASE_ADMISSION_PROFILES = frozenset({PHASE_ADMISSION_PROFILE, BAR_PHASE_ADMISSION_PROFILE})
+
+
+def phase_admission_phases(profile):
+    if profile == BAR_PHASE_ADMISSION_PROFILE:
+        return PHASE_ADMISSION_PHASES | {"bar_observation"}
+    return PHASE_ADMISSION_PHASES if profile == PHASE_ADMISSION_PROFILE else frozenset()
+
+
+@dataclass(frozen=True)
+class SpotPhaseAdmission:
+    """A host-selected phase receipt; never an order or transport permit."""
+
+    request_sha256: str
+    receipt_id: str
+    decision: str
+    evidence_sha256: str
+
+
+class SpotPhasePending(RuntimeError):
+    """The selected phase and inhibited state were acknowledged before deferral."""
+
+
+def validate_phase_admission(packet, context):
+    """Validate retained phase DATA without granting current host authority."""
+
+    def digest(value):
+        return (
+            type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+        )
+
+    def identifier(value):
+        return type(value) is str and 0 < len(value) <= 256
+
+    def valid_checkpoint(checkpoint):
+        if type(checkpoint) is not dict or type(checkpoint.get("sequence")) is not int:
+            return False
+        if checkpoint["sequence"] < 0:
+            return False
+        if context["binding"].get("observation_profile") is not None:
+            from koval.engine.spot_batch_observation import PROFILE
+
+            return (
+                context["binding"]["observation_profile"] == PROFILE
+                and checkpoint.keys() == {"profile", "segment_id", "sequence", "sha256"}
+                and checkpoint["profile"] == PROFILE
+                and identifier(checkpoint["segment_id"])
+                and (
+                    digest(checkpoint["sha256"])
+                    if checkpoint["sequence"]
+                    else checkpoint["sha256"] is None
+                )
+            )
+        return (
+            checkpoint.keys()
+            == {
+                "version",
+                "session_id",
+                "archive_enabled",
+                "sequence",
+                "record_sha256",
+                "last_accepted_bar_ms",
+                "last_processed_bar_ms",
+                "recovery",
+            }
+            and checkpoint["version"] == "koval_runtime_checkpoint_v1"
+            and identifier(checkpoint["session_id"])
+            and checkpoint["archive_enabled"] is True
+            and (
+                digest(checkpoint["record_sha256"])
+                if checkpoint["sequence"]
+                else checkpoint["record_sha256"] is None
+            )
+            and all(
+                checkpoint[k] is None or type(checkpoint[k]) is int
+                for k in ("last_accepted_bar_ms", "last_processed_bar_ms")
+            )
+            and checkpoint["recovery"] == "reconcile_broker_and_replay_required"
+        )
+
+    try:
+        request, receipt = packet["request"], packet["authorization"]
+        checkpoint = request["checkpoint"]
+        valid = (
+            type(packet) is dict
+            and packet.keys() == {"request", "authorization"}
+            and type(request) is dict
+            and request.keys()
+            == {
+                "schema",
+                "phase",
+                "context",
+                "checkpoint",
+                "state_sha256",
+                "entry_id",
+                "close_id",
+                "ack_sha256",
+                "previous_receipt_id",
+            }
+            and request["schema"] in PHASE_ADMISSION_PROFILES
+            and request["schema"] == context["binding"].get("phase_admission_profile")
+            and type(request["phase"]) is str
+            and request["phase"] in phase_admission_phases(request["schema"])
+            and request["context"] == context
+            and digest(request["state_sha256"])
+            and all(
+                request[k] is None or identifier(request[k])
+                for k in ("entry_id", "close_id", "previous_receipt_id")
+            )
+            and (
+                request["ack_sha256"] is None
+                if request["phase"] in {"pre_close", "bar_observation"}
+                else digest(request["ack_sha256"])
+            )
+            and valid_checkpoint(checkpoint)
+            and type(receipt) is dict
+            and receipt.keys() == {"request_sha256", "receipt_id", "decision", "evidence_sha256"}
+            and digest(receipt["request_sha256"])
+            and receipt["request_sha256"] == content_sha256(request)
+            and identifier(receipt["receipt_id"])
+            and type(receipt["decision"]) is str
+            and receipt["decision"] in {"funded", "pending"}
+            and digest(receipt["evidence_sha256"])
+        )
+    except (KeyError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise ValueError("Spot phase admission receipt mismatch")
+
 
 @dataclass(frozen=True)
 class SpotControlReceipt:
@@ -56,6 +188,7 @@ class SpotControls:
         self.execution = execution
         self.terminal: dict | None = None
         self.disposals: dict[str, dict] = {}
+        self.phase_admission: dict | None = None
 
     def _production(self):
         if not self.execution.production:
@@ -79,7 +212,7 @@ class SpotControls:
         method = getattr(host, "authorize_spot_control", None)
         if not callable(method):
             raise RuntimeError("verified Spot host authorization required")
-        receipt = method(deepcopy(request))
+        receipt = self.execution._external_call(method, deepcopy(request))
         if (
             not isinstance(receipt, SpotControlReceipt)
             or receipt.request_sha256 != content_sha256(request)
@@ -185,7 +318,7 @@ class SpotControls:
         try:
             spot._write("order_intent", asdict(intent))
             spot.intents[intent.client_order_id] = intent
-            ack = spot.broker.submit_exit(intent)
+            ack = spot._external_call(spot.broker.submit_exit, intent)
             spot._ack(ack, intent)
             saved.update(status="acknowledged", ack=asdict(ack))
             spot._save()

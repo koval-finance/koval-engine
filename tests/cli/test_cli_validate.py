@@ -45,3 +45,8 @@ def test_validate_reports_malformed_json_without_a_traceback(tmp_path, capsys):
 
     assert main(["validate", str(path)]) == 1
     assert "json" in capsys.readouterr().err.lower()
+
+
+def test_validate_reports_a_non_object_document_instead_of_crashing(tmp_path, capsys):
+    assert main(["validate", _write(tmp_path, [])]) == 1
+    assert "object" in capsys.readouterr().err

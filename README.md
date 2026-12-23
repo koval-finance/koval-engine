@@ -57,6 +57,12 @@ still accepts only `paper` and `binance_sandbox`, and Spot Testnet retains v1.
 Hosts must independently validate durable storage, authority and venue behavior;
 offline conformance does not authorize trading. See the
 [Spot production contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/spot_production_contract.md).
+Version 0.12.9 corrects injected Spot trades that end with sub-step dust or fill
+across several venue trades, and refuses unaffordable entries without ending the
+session. It adds immutable production archive input, per-observation record and
+read callbacks, and an optional Spot Testnet entry-admission callback. Batch
+observation and phase admission ship as experimental profiles that a host must
+select explicitly. Transport boundaries and the engine protocol are unchanged.
 See the [runtime and plugin migration contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/runtime_contract.md)
 and the [execution realism review](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/realism_review.md).
 

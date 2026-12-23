@@ -4,10 +4,10 @@
 
 | Version | Supported |
 |---|---|
-| `0.9.x` | Yes |
-| < `0.9` | No |
+| `0.12.x` | Yes |
+| < `0.12` | No |
 
-This project is pre-1.0. Fixes land on the latest `0.9.x` release; there are no backports.
+This project is pre-1.0. Fixes land on the latest `0.12.x` release; there are no backports.
 
 ## Reporting a vulnerability
 

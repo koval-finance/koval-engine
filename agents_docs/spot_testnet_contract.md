@@ -26,6 +26,18 @@ durable callbacks and fresh account reconciliation are additional gates.
   the record is committed. A no-op satisfies the Python shape but is not a valid
   operational implementation. Every method, callback and feed interaction must
   run under one serialized host worker; concurrent calls are unsupported.
+- The optional `LiveEngine(..., spot_testnet_entry_admission=callback)` is
+  available only with an explicitly injected Spot Testnet broker and a
+  synchronous durable `on_record` callback. The host receives a detached
+  proposed `BrokerOrderIntent` before the engine records an entry decision or
+  intent. The callback must perform read-only readiness checks and return
+  exactly `True` or `False`. `False` records `decision_result` with outcome
+  `no_entry` and reason `entry_market_not_ready`, leaving the engine free to
+  evaluate a later closed bar without a pending entry. `True` uses the ordinary
+  archived entry path. Invalid results and callback exceptions fail closed.
+  The host must retain the original evidence clocks, enforce all venue and
+  ownership checks, and bind any one-use readiness evidence to the exact
+  subsequently persisted intent before `submit_entry` can dispatch.
 - Only market BUY, long-only, leverage one, one position, fixed linked SELL
   stop/target protection. Both legacy fixed-bracket graphs and native
   `exec.order_constructor` graphs are accepted with long-only direction gates.
@@ -78,6 +90,10 @@ in-memory idempotency supplements host durable deduplication. Repeating identica
 events is harmless; changing an event under the same ID halts execution.
 
 `partial`/`filled` execution events must have positive quantity and price.
+One order commonly fills across several venue trades. Mark each non-final delta
+`partial` and the delta completing the order `filled`, delivered in one batch;
+that order is complete, not partial. An order whose last delta in a batch is
+anything other than `filled` halts additions.
 `canceled`/`expired` may carry a final executed delta (with price and fees) or
 zero/None quantity with no fees. Fee-only corrections and late fee mutations
 require host reconciliation and a new session; they are not v1 events. Old
@@ -147,6 +163,19 @@ stays visible, and halts additions. Without a step, only exact full-quantity
 coverage is accepted. An entirely unsellable/unprotectable remainder cannot be
 reported as flat. The engine does not fabricate a dust liquidation.
 
+Binance charges a market BUY's commission in the base asset by default, so net
+inventory rarely lands on a step and ordinary trades end with dust. Once inventory
+is below this cycle's acknowledged `quantity_step`, with no working order or
+unknown request, `spot_account["dust_only"]` is true. The engine then sends no
+cancel or SELL for it, and Stop is not a closure failure. The trade record is
+emitted with `flat_confirmed=False` and the same keys; realized PnL covers the
+sold quantity, and dust keeps its cost in `inventory_cost` and its amount in
+`base_quantity`. Dust stays
+exposure: `flat_confirmed` stays false, additions stay halted, and a new session
+needs a fresh decision. A remainder of at least one step is ordinary inventory,
+as is any remainder without an acknowledged step, including after a Testnet
+restore, whose v1 state carries no protection receipts.
+
 Without `price_tick`, acknowledged levels must equal requested levels. With a
 verified tick, the host may round a long stop **up** and target **down** by less
 than one tick; both resulting prices must be tick multiples and preserve
@@ -191,10 +220,16 @@ The contract's offline tests do not establish authenticated venue acceptance.
 Existing `on_order_intent`, `on_order_ack`, `on_fill`, `on_trade`, `on_event` and
 `on_status` callbacks remain available. `on_record` is always called before the
 corresponding wrapped callback. Spot fills include raw fees/event IDs. A trade
-callback is emitted only after executions plus fresh reconciliation confirm the
-whole inventory is gone and no orders remain; `pnl=None` for unvalued fees.
+callback is emitted only after executions plus fresh reconciliation confirm that
+inventory is gone or sub-step dust and no orders remain; `pnl=None` for unvalued fees.
 Partial exits do not prematurely emit a closed trade. Stable entry client ID
 identifies each trade for durable host callback deduplication.
+`on_event` also reports `SIGNAL_DETECTED` with `why_entry` and `ORDER_PLACED` after
+an entry is accepted for dispatch, or `ORDER_REJECTED` with `insufficient_margin`
+when `quantity * decision price` exceeds quote cash. That refusal happens before
+any record of intent or broker call and leaves the session running, as in paper.
+A size capped at full equity has no headroom for fees or a higher fill, so choose
+risk parameters whose notional stays below the allocation.
 
 ## Public integration and recovery
 
