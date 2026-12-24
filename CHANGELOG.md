@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.10] - 2026-12-25
+
+### Added
+
+- The built-in paper broker runs graphs that require `numeric_values_v1`: numeric
+  sources, comparisons, crossings, distances, held conditions, condition edges and
+  frozen level setups. `LiveEngine.paper_capabilities()` reports what paper executes:
+  `numeric_values_v1` and `runtime_boundaries_v1`.
+  Numeric paper accepts Binance Spot, the primary timeframe,
+  `paper_ohlcv_realistic_v2` with leverage 1, and the default `max_window` of 1000
+  candles; anything else is refused with `numeric paper scope`. Testnet,
+  sandbox, production and every other injected broker still refuse these graphs
+  without accessing the broker.
+
+### Changed
+
+- `condition_capabilities()["modes"]` and `level_capabilities()["execution_modes"]`
+  are now `["historical", "paper"]`, and `paper` left both `unsupported_modes` lists.
+  Hosts that compare these reports field by field must accept the new values.
+- `LiveEngine` gives every strategy its timeframe and the opening timestamp of the
+  oldest retained candle. Records of existing graphs do not change.
+
 ## [0.12.9] - 2026-12-23
 
 ### Added
@@ -673,7 +695,8 @@ First public release.
 - The MIT/GPL boundary is enforced by a test rather than by convention: no file in this package may import Backtrader.
 - Releases are published to PyPI through Trusted Publishing (OIDC) with PEP 740 attestations. No long-lived PyPI credential is used in CI.
 
-[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...HEAD
+[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.10...HEAD
+[0.12.10]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...v0.12.10
 [0.12.9]: https://github.com/koval-finance/koval-engine/compare/v0.12.8...v0.12.9
 [0.12.8]: https://github.com/koval-finance/koval-engine/compare/v0.12.7...v0.12.8
 [0.12.7]: https://github.com/koval-finance/koval-engine/compare/v0.12.6...v0.12.7

@@ -171,9 +171,8 @@ def level_capabilities() -> dict:
         "domain": "state",
         "domain_rank": 1,
         "supported_modes": ["sweep_reclaim", "breakout_retest", "breakout"],
-        "execution_modes": ["historical"],
+        "execution_modes": ["historical", "paper"],
         "unsupported_modes": [
-            "paper",
             "binance_sandbox",
             "binance_spot_testnet",
             "live",

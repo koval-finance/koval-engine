@@ -237,9 +237,10 @@ same set without stepping nodes or changing saved input. MIT
 and advertise only implemented features. Protocol versions are unchanged;
 entry execution does not imply either capability.
 
-MIT `LiveEngine` implements neither feature. It rejects required capabilities
-immediately after assembly, before broker construction/access, feed iteration,
-session callbacks or journal records. Injecting a broker does not opt it in.
+MIT `LiveEngine` implements neither feature. It rejects unsupported required
+capabilities immediately after assembly, before broker construction/access, feed
+iteration, session callbacks or journal records. `LiveEngine.paper_capabilities()`
+lists what the built-in paper broker executes. Injecting a broker does not opt it in.
 Setup validation also rejects disabled TP from a custom strategy. Existing
 bracket graphs remain supported. This is a historical intent contract, not
 live/paper or exchange-sandbox enablement.

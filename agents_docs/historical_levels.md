@@ -154,9 +154,12 @@ Semantic report schema is `koval_historical_levels_capabilities_v1`, history sch
 `koval_level_history_v1`, formula `level_setup_v1`, entity/state versions 1.
 The report exposes input/output/parameter/entity schemas, limits and all policies.
 `numeric_values_v1` remains a necessary generic execution capability; it is insufficient
-for level admission. Both `adapter_execution_verified` and `adapter_resume_supported`
-are false. The engine claims primary `historical_ideal_close_v1` semantics only.
-Paper, sandbox, Spot Testnet, live, recipes, HTF and cross-symbol use are unsupported.
+for level admission on a backtest plugin. Both `adapter_execution_verified` and
+`adapter_resume_supported` are false. The engine claims primary
+`historical_ideal_close_v1` semantics only. The built-in paper broker runs level graphs
+with the same candle-close availability, within the
+[numeric paper scope](numeric_values.md); receive time is evidence kept by the host.
+Sandbox, Spot Testnet, live, recipes, HTF and cross-symbol use are unsupported.
 
 ## Portable examples and receiving-runtime proof
 

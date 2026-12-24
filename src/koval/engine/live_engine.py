@@ -25,6 +25,7 @@ import numpy as np
 from koval._version import __version__
 from koval.engine.account_ledger import AccountLedger
 from koval.engine.account_state import PlatformAccountState
+from koval.engine.backtest_engine import ExecutionCapabilities
 from koval.engine.broker import (
     Broker,
     BrokerFill,
@@ -43,8 +44,15 @@ from koval.engine.instrument_risk import InstrumentSpecEvidence, MarkPriceSeries
 from koval.engine.live_feed import LiveFeed, StopSignal
 from koval.engine.market_identity import resolve_market_identity
 from koval.engine.paper_broker import Fill, PaperBroker
-from koval.engine.paper_profile import resolve_paper_profile
-from koval.engine.run_boundaries import resolve_runtime_boundaries
+from koval.engine.paper_profile import (
+    PAPER_REALISTIC_VERSION,
+    PaperExecutionProfile,
+    resolve_paper_profile,
+)
+from koval.engine.run_boundaries import (
+    RUNTIME_BOUNDARIES_CAPABILITY,
+    resolve_runtime_boundaries,
+)
 from koval.engine.run_identity import (
     CandleStreamIdentity,
     _copy_native_data,
@@ -76,6 +84,7 @@ from koval.exchanges.execution_compatibility import compatibility_for
 from koval.exchanges.markets import canonical_market
 from koval.strategy.base.trade_setup import TradeSetup
 from koval.strategy.block_assembler import assemble_from_graph
+from koval.strategy.graph.values import VALUE_CAPABILITY, graph_required_history_bars
 
 _CONSTRUCTOR_RECORD_SINK = object()
 
@@ -281,6 +290,30 @@ def _validate_live_config(config: LiveEngineConfig) -> None:
         raise ValueError("live engine graph requires a configured higher_timeframe")
 
 
+def _validate_numeric_paper_scope(
+    graph: dict, config: LiveEngineConfig, profile: PaperExecutionProfile
+) -> None:
+    """Admit numeric graphs only where the historical engine defines their result."""
+    for accepted, requirement in (
+        (str(config.exchange or "").strip().lower() == "binance", "exchange binance"),
+        (str(config.market or "").strip().lower() == "spot", "market spot"),
+        (config.higher_timeframe is None, "no higher_timeframe"),
+        (
+            profile.version == PAPER_REALISTIC_VERSION and profile.leverage == 1,
+            f"execution profile {PAPER_REALISTIC_VERSION} with leverage 1",
+        ),
+        # Recursive indicators are seeded from the whole window, so any other size
+        # changes their values and the trades.
+        (config.max_window == DEFAULT_HISTORY_BARS, f"max_window of {DEFAULT_HISTORY_BARS}"),
+        (
+            graph_required_history_bars(graph) <= DEFAULT_HISTORY_BARS,
+            f"a graph that needs at most {DEFAULT_HISTORY_BARS} bars of history",
+        ),
+    ):
+        if not accepted:
+            raise ValueError(f"numeric paper scope requires {requirement}")
+
+
 def _validate_live_setup(setup: TradeSetup, *, expected_direction: str) -> None:
     if getattr(setup, "take_profit_mode", "bracket") == "disabled":
         raise ValueError("live engine does not support optional_take_profit_v1")
@@ -441,14 +474,22 @@ class LiveEngine:
         _validate_live_config(config)
         self._strategy = assemble_from_graph(graph)
         required = getattr(self._strategy, "required_execution_capabilities", lambda: frozenset())()
-        # Entry execution does not imply support for historical position management.
-        # Neither paper nor sandbox has implemented these lifecycle contracts.
-        if required:
+        # Support belongs to the built-in paper broker alone. The exact type check
+        # refuses every injected transport without reading the unknown object.
+        builtin_paper = broker is None or type(broker) is PaperBroker
+        supported = self.paper_capabilities().features if builtin_paper else ()
+        missing = required - set(supported)
+        if missing:
             raise ValueError(
-                "live engine does not support execution capabilities: "
-                + ", ".join(sorted(required))
+                "live engine does not support execution capabilities: " + ", ".join(sorted(missing))
             )
-        self._strategy.config = {"symbol": config.symbol}
+        if VALUE_CAPABILITY in required:
+            _validate_numeric_paper_scope(
+                graph,
+                config,
+                resolve_paper_profile(config.execution) if broker is None else broker.profile,
+            )
+        self._strategy.config = {"symbol": config.symbol, "timeframe": config.timeframe}
         self._config = config
         self._terminal_policy: str | None = None
         self._session_id = session_id or uuid.uuid4().hex
@@ -1998,6 +2039,15 @@ class LiveEngine:
             execution_mode=self._broker.target,
         )
 
+    @staticmethod
+    def paper_capabilities() -> ExecutionCapabilities:
+        """Execution capabilities the built-in paper broker honors.
+
+        Hosts decide paper admission from this report. It says nothing about an
+        injected broker: every other transport still refuses these graphs.
+        """
+        return ExecutionCapabilities((1,), (VALUE_CAPABILITY, RUNTIME_BOUNDARIES_CAPABILITY))
+
     @property
     def profile(self):
         return self._profile
@@ -3204,6 +3254,7 @@ class LiveEngine:
         s.bar_index = self._bar_index
         s.timestamp_ms = ts
         s.decision_timestamp_ms = ts + timeframe_ms(self._config.timeframe)
+        s.history_start_ms = self._window.ts[0]
         s.closes = np.array(self._window.c, dtype=float)
         s.highs = np.array(self._window.h, dtype=float)
         s.lows = np.array(self._window.low, dtype=float)

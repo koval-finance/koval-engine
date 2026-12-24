@@ -318,7 +318,7 @@ def test_discovery_distinguishes_new_semantics_without_claiming_plugin_execution
     assert info["schema"] == "koval_historical_conditions_capabilities_v1"
     assert info["required_execution_capability"] == "numeric_values_v1"
     assert info["availability_model"] == "historical_ideal_close_v1"
-    assert info["modes"] == ["historical"]
+    assert info["modes"] == ["historical", "paper"]
     assert info["adapter_execution_verified"] is False
     assert "bars" in info["parameter_schemas"]["state.condition_hold"]["required"]
     assert info["state_versions"] == {"state.condition_hold": 1, "fact.condition_edge": 1}

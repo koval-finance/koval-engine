@@ -1,11 +1,24 @@
 # Historical numeric values and conditions
 
 This is a primary-symbol, primary-timeframe graph primitive contract. It does
-not change order matching, fixed risk, position exits or any live admission.
-All seven nodes require `numeric_values_v1` through the existing execution
-capability negotiation. Current MIT LiveEngine refuses this capability before
-broker/feed/session effects. A historical plugin must implement and advertise
-it explicitly; an entry-capable plugin is not sufficient.
+not change order matching, fixed risk, position exits or any sandbox, Testnet
+or production admission. All seven nodes require `numeric_values_v1` through the
+existing execution capability negotiation. A historical plugin must implement and
+advertise it explicitly; an entry-capable plugin is not sufficient.
+
+MIT LiveEngine runs these graphs on the built-in paper broker only.
+`LiveEngine.paper_capabilities() -> ExecutionCapabilities` reports what that broker
+executes, currently contract 1 with `numeric_values_v1` and `runtime_boundaries_v1`.
+Every other injected broker, including Testnet, sandbox and production, still refuses
+the capability before broker/feed/session effects. Numeric paper scope matches the
+historical one:
+`exchange="binance"`, `market="spot"`, no `higher_timeframe`, the
+`paper_ohlcv_realistic_v2` profile with leverage 1, `max_window` equal to
+`DEFAULT_HISTORY_BARS` (1000), and `graph_required_history_bars(graph)` no larger than
+that. The window must be exact because EMA, ATR and ADX are seeded from all of it: another
+size gives other values and other trades. Anything else raises `ValueError` starting
+with `numeric paper scope`. An `execution_proxy` is inside the scope: volume limits and
+submission latency apply to these graphs as they do historically.
 
 ## Public imports
 
@@ -144,7 +157,7 @@ null. The policy bridge allows only ready true, puts readiness/reason and a
 condition snapshot in metadata, and otherwise denies. Ready false remains
 semantically different from unavailable.
 
-## Clocks and historical mode
+## Clocks, historical mode and paper
 
 `numeric_values_v1` currently means **historical_ideal_close_v1** availability.
 The host must supply actual symbol, supported fixed timeframe, timestamp_ms,
@@ -156,8 +169,19 @@ current bar end are unavailable; decisions at least one full interval late are
 stale. Supported fixed timeframes reuse `timeframe_ms`: 1m/5m/15m/1h/4h/1d.
 The span check cannot prove every interior timestamp because arrays have no
 individual timestamps: the host owns candle continuity and alignment validation.
-This capability must never be advertised for observed-receive, live/paper or HTF
-semantics. Those require a separately accepted binding and capability.
+Paper uses the same candle-close availability. LiveEngine supplies the configured
+timeframe and the opening timestamp of the oldest retained candle, which moves as the
+window rolls; a missing candle ends the session with the continuity error. When a
+candle was actually received is evidence kept by the host and never changes a value.
+
+Warmup candles fill the window but never step the graph, on paper and in a historical run
+with `runtime_boundaries_v1`. Holds, edges and level setups therefore start empty at the
+first decision: a condition that is already true then can fire an edge, and a setup armed
+during warmup is not known. The warmup length is part of the run and can move the first
+entry. Compare runs only when their warmup starts and ends on the same candles.
+
+This capability must never be advertised for observed-receive, Testnet, sandbox,
+production or HTF semantics. Those require a separately accepted binding and capability.
 
 `strategy_indicator_series(graph, candles, *, timeframe,
 history_bars=DEFAULT_HISTORY_BARS, symbol=None)` keeps legacy output unchanged.
@@ -343,9 +367,10 @@ the generic evaluator and do not introduce matching or broker capabilities.
 Existing numeric_values_v1 alone does not identify historical condition engine bytes. Hosts must
 check the new discovery schema and exact artifact identity, then prove their
 plugin's timing/arrays/evidence/state path separately. Discovery declares only
-historical_ideal_close_v1, modes=[historical], primary context,
-adapter_execution_verified=false and adapter_resume_supported=false. Paper,
-exchange sandbox/Testnet, live, HTF and cross-symbol semantics remain closed.
+historical_ideal_close_v1, modes=[historical, paper], primary context,
+adapter_execution_verified=false and adapter_resume_supported=false. Here paper means
+the built-in paper broker; exchange sandbox/Testnet, live, HTF and cross-symbol
+semantics remain closed.
 No adapter execution/support claim follows from source inspection or this report.
 
 Portable literal value/hold/edge/evidence/state expectations and snapshot/suffix
