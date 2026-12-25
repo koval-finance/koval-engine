@@ -66,9 +66,14 @@ select explicitly. Transport boundaries and the engine protocol are unchanged.
 Version 0.12.10 runs historical numeric, condition and level graphs on the built-in
 paper broker, for Binance Spot with `paper_ohlcv_realistic_v2` and the default
 1000-candle window. `LiveEngine.paper_capabilities()` reports what paper executes.
-Testnet, sandbox and production brokers still refuse these graphs, and paper still
+Sandbox and production brokers still refuse these graphs, and paper still
 refuses `exec.position_exit` and disabled take-profit. The condition and level
 capability reports now list `paper`; hosts that compare them exactly must update.
+Version 0.12.11 runs the same graphs and the scoring chain on an explicitly injected
+Spot Testnet broker, still with one market BUY and one fixed linked stop/target.
+`LiveEngine.spot_testnet_capabilities()` reports it, and both capability reports list
+`binance_spot_testnet`. This is tested with a scripted broker, not against a venue, and
+Testnet candles are not real market candles.
 See the [runtime and plugin migration contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/runtime_contract.md)
 and the [execution realism review](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/realism_review.md).
 
@@ -327,7 +332,7 @@ separates physical retained rows from temporal replay latency. Extended source
 demand >1000 refuses at graph assembly; streamed hold latency can exceed 1000.
 Plugin negotiation remains `numeric_values_v1`; new schema discovery certifies
 engine semantics only. Adapter execution/resume and app adoption still require
-independent verification. Testnet/live and alternate contexts remain closed.
+independent verification. Live and alternate contexts remain closed.
 The packaged `examples/graphs/historical_condition_hold_edge.json` graph and
 `examples/runtime/historical_conditions_v1.json` literal replay fixtures show
 the public interfaces without an execution terminal.
@@ -337,9 +342,11 @@ comparisons, signed distance and consecutive crossings. The explicit condition
 policy bridge can feed existing entry/position-exit consumers. These new graphs
 require `numeric_values_v1` from the historical host. MIT LiveEngine runs them on the
 built-in paper broker for Binance Spot with `paper_ohlcv_realistic_v2`, using
-candle-close availability; receive time is evidence kept by the host. Testnet, sandbox
-and production brokers still refuse them. `LiveEngine.paper_capabilities()` reports
-what paper executes; `exec.position_exit` and disabled take-profit are not included.
+candle-close availability; receive time is evidence kept by the host. An injected Spot
+Testnet broker runs them in the same scope without a cost profile; sandbox and
+production brokers still refuse them. `LiveEngine.paper_capabilities()` and
+`LiveEngine.spot_testnet_capabilities()` report what each executes;
+`exec.position_exit` and disabled take-profit are not included.
 See [numeric contracts](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/numeric_values.md) for readiness, exact APIs,
 ideal-close timing, history budgets and execution limitations.
 

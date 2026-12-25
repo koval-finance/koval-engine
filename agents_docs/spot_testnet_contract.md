@@ -40,14 +40,57 @@ durable callbacks and fresh account reconciliation are additional gates.
   subsequently persisted intent before `submit_entry` can dispatch.
 - Only market BUY, long-only, leverage one, one position, fixed linked SELL
   stop/target protection. Both legacy fixed-bracket graphs and native
-  `exec.order_constructor` graphs are accepted with long-only direction gates.
+  `exec.order_constructor` graphs are accepted. Every direction gate in the graph
+  must be long-only. See [Signal graphs](#signal-graphs) for what may drive the order.
   Dynamic/trailing/breakeven protection, disabled TP, signal exits, extra
-  execution nodes, aggregator/scoring pipelines and higher timeframes fail
-  explicitly. Other existing Paper/Futures graphs retain their existing policy.
+  execution nodes and higher timeframes fail explicitly. Other existing
+  Paper/Futures graphs retain their existing policy.
 - Instrument metadata, balance attribution, Testnet-only endpoints, redirects,
   credentials, Decimal filters/rounding, durable IDs, fill deduplication,
   reconciliation freshness, access control and operator approval belong to the
   host. Declared identity is not proof of a host's transport configuration.
+
+## Signal graphs
+
+A Testnet session runs the whole strategy with its own signal. The accepted graphs
+differ only in *when* they enter; the order is always the one above.
+
+- **Numeric, condition and level graphs**: `source.value`, `fact.compare`,
+  `fact.cross`, `fact.distance`, `policy.from_condition`, `state.condition_hold`,
+  `fact.condition_edge` and `state.level_setup`. They require `numeric_values_v1`,
+  which `LiveEngine.spot_testnet_capabilities() -> ExecutionCapabilities` reports
+  (contract 1). Hosts decide Testnet admission from that report.
+- **The scoring chain**, whose order constructor is driven by
+  `interp.signal_emitter` instead of `interp.direction_gate`. It needs no capability.
+  A graph with neither a direction gate nor a driving emitter is refused.
+
+The capability check runs before any broker method or session effect. It reads the
+broker's declared `target` statically, so the declaration must be a plain string on
+the class or the instance: a property or another computed value is refused. The full
+identity check above still follows.
+
+A graph that requires `numeric_values_v1` has the
+[numeric paper scope](numeric_values.md) without its cost profile, because Testnet
+costs come from the venue: an explicit `exchange="binance"` (here `None` is not
+enough), `market="spot"`, no `higher_timeframe`, `max_window` equal to
+`DEFAULT_HISTORY_BARS` (1000) and `graph_required_history_bars(graph)` within it.
+Anything else raises `ValueError` starting with `numeric Spot Testnet scope requires`.
+
+The scoring chain can produce a short, and cash Spot cannot open one. The engine
+records the decision as paper does and emits `ORDER_REJECTED` with reason
+`spot_short_unsupported`. It does so without calling `spot_testnet_entry_admission`,
+recording an order intent or calling the broker. The session stays healthy and a later
+long can enter, even when the refused short would have a target at or below zero: its
+bracket is never checked, because it is never an order.
+
+Limits of this support:
+
+- The engine tests use a scripted broker. They prove the decision and its order, and no
+  venue behavior.
+- Testnet candles are not real market candles. A Testnet session shows that the path
+  works, not how the strategy performs.
+- Production v2 still refuses numeric, condition and level graphs, and a scoring chain
+  without a direction gate.
 
 ## Public broker methods
 
@@ -288,7 +331,8 @@ use public supervision/closure with explicit host reconciliation to contain them
 Protection is never blindly resubmitted from a saved snapshot.
 
 Recovery is deliberately **exposure supervision and closure only**. Additions stay
-halted even after successful reconciliation. Evaluator state, daily baselines,
+halted even after successful reconciliation. Evaluator state (including holds, edges
+and level setups), daily baselines,
 peak/drawdown history and prior candle-stream identity are not resumed; status
 reports `risk_metrics_continuity=False` and null risk-history metrics. Once flat,
 no working orders and all executions/fees are reconciled, the host may authorize

@@ -268,8 +268,16 @@ def validate_spot_selection(broker, config, graph: dict, *, archive_enabled: boo
     if any(b["type"].startswith(("aggregator.", "scoring.")) for b in typed["blocks"]):
         raise ValueError(error)
 
-    if len(constructors) != 1 or not gates:
+    if len(constructors) != 1:
         raise ValueError(error)
+    if not gates:
+        # The scoring chain ends in an emitter instead of a gate. It can also emit a
+        # short, which LiveEngine refuses before any venue effect.
+        emitters = {b["id"] for b in typed["blocks"] if b["type"] == "interp.signal_emitter"}
+        edges = typed.get("connections") or []
+        drivers = {c["from"] for c in edges if c["to"] == constructors[0]["id"]}
+        if production or not drivers or not drivers <= emitters:
+            raise ValueError(error)
     for block in gates:
         params = block.get("params", {})
         if params.get("allow_short", True) or not params.get("allow_long", True):
@@ -323,7 +331,8 @@ def spot_execution_capabilities() -> dict:
             "trailing",
             "HTF",
             "position exits",
-            "numeric/state nodes",
+            "production numeric/state nodes",
+            "production scoring chain",
             "recipes",
             "Grid/DCA",
             "Futures",

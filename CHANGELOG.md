@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.11] - 2026-12-25
+
+### Added
+
+- An explicitly injected Spot Testnet v1 broker runs every graph that only changes when
+  to enter: numeric, condition and level graphs (`numeric_values_v1`), and the scoring
+  chain that ends in `interp.signal_emitter`. The order is unchanged: one market BUY,
+  then one fixed linked stop/target. `LiveEngine.spot_testnet_capabilities()` reports
+  what this path executes. Numeric graphs need the paper scope without its cost profile;
+  anything else is refused with `numeric Spot Testnet scope requires`.
+- A short signal on Spot Testnet emits `ORDER_REJECTED` with reason
+  `spot_short_unsupported` before the `spot_testnet_entry_admission` callback, an order
+  intent or a broker call. The session continues and a later long can enter.
+
+### Changed
+
+- `condition_capabilities()["modes"]` and `level_capabilities()["execution_modes"]`
+  are now `["historical", "paper", "binance_spot_testnet"]`, and
+  `binance_spot_testnet` left both `unsupported_modes` lists. Hosts that compare these
+  two reports must accept the new values.
+- `spot_execution_capabilities()["unsupported"]` names `production numeric/state nodes`
+  and `production scoring chain` instead of `numeric/state nodes`.
+
+Limits: the engine tests use a scripted broker and prove no venue behavior; Testnet
+candles are not real market candles; production still refuses numeric, condition and
+level graphs and a scoring chain without a direction gate. Restoring a Testnet session
+still only supervises and closes its position.
+
 ## [0.12.10] - 2026-12-25
 
 ### Added
@@ -695,7 +723,8 @@ First public release.
 - The MIT/GPL boundary is enforced by a test rather than by convention: no file in this package may import Backtrader.
 - Releases are published to PyPI through Trusted Publishing (OIDC) with PEP 740 attestations. No long-lived PyPI credential is used in CI.
 
-[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.10...HEAD
+[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.11...HEAD
+[0.12.11]: https://github.com/koval-finance/koval-engine/compare/v0.12.10...v0.12.11
 [0.12.10]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...v0.12.10
 [0.12.9]: https://github.com/koval-finance/koval-engine/compare/v0.12.8...v0.12.9
 [0.12.8]: https://github.com/koval-finance/koval-engine/compare/v0.12.7...v0.12.8

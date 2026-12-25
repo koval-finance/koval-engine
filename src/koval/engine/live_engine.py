@@ -290,16 +290,21 @@ def _validate_live_config(config: LiveEngineConfig) -> None:
         raise ValueError("live engine graph requires a configured higher_timeframe")
 
 
-def _validate_numeric_paper_scope(
-    graph: dict, config: LiveEngineConfig, profile: PaperExecutionProfile
+def _validate_numeric_scope(
+    graph: dict, config: LiveEngineConfig, profile: PaperExecutionProfile | None
 ) -> None:
-    """Admit numeric graphs only where the historical engine defines their result."""
+    """Admit numeric graphs only where the historical engine defines their result.
+
+    Spot Testnet passes no profile: its costs come from the venue.
+    """
+    scope = "numeric Spot Testnet scope" if profile is None else "numeric paper scope"
     for accepted, requirement in (
         (str(config.exchange or "").strip().lower() == "binance", "exchange binance"),
         (str(config.market or "").strip().lower() == "spot", "market spot"),
         (config.higher_timeframe is None, "no higher_timeframe"),
         (
-            profile.version == PAPER_REALISTIC_VERSION and profile.leverage == 1,
+            profile is None
+            or (profile.version == PAPER_REALISTIC_VERSION and profile.leverage == 1),
             f"execution profile {PAPER_REALISTIC_VERSION} with leverage 1",
         ),
         # Recursive indicators are seeded from the whole window, so any other size
@@ -311,7 +316,7 @@ def _validate_numeric_paper_scope(
         ),
     ):
         if not accepted:
-            raise ValueError(f"numeric paper scope requires {requirement}")
+            raise ValueError(f"{scope} requires {requirement}")
 
 
 def _validate_live_setup(setup: TradeSetup, *, expected_direction: str) -> None:
@@ -474,21 +479,31 @@ class LiveEngine:
         _validate_live_config(config)
         self._strategy = assemble_from_graph(graph)
         required = getattr(self._strategy, "required_execution_capabilities", lambda: frozenset())()
-        # Support belongs to the built-in paper broker alone. The exact type check
-        # refuses every injected transport without reading the unknown object.
+        # Support belongs to the built-in paper broker and to a declared Spot Testnet
+        # broker. The exact type check and the static lookup refuse every other
+        # transport without running the unknown object. The declaration selects only
+        # this report: validate_spot_selection checks the full identity below.
         builtin_paper = broker is None or type(broker) is PaperBroker
-        supported = self.paper_capabilities().features if builtin_paper else ()
+        declared = None if builtin_paper else inspect.getattr_static(broker, "target", None)
+        if builtin_paper:
+            supported = self.paper_capabilities().features
+        elif type(declared) is str and declared == SPOT_TESTNET:
+            supported = self.spot_testnet_capabilities().features
+        else:
+            supported = ()
         missing = required - set(supported)
         if missing:
             raise ValueError(
                 "live engine does not support execution capabilities: " + ", ".join(sorted(missing))
             )
         if VALUE_CAPABILITY in required:
-            _validate_numeric_paper_scope(
-                graph,
-                config,
-                resolve_paper_profile(config.execution) if broker is None else broker.profile,
-            )
+            if not builtin_paper:
+                profile = None
+            elif broker is None:
+                profile = resolve_paper_profile(config.execution)
+            else:
+                profile = broker.profile
+            _validate_numeric_scope(graph, config, profile)
         self._strategy.config = {"symbol": config.symbol, "timeframe": config.timeframe}
         self._config = config
         self._terminal_policy: str | None = None
@@ -2044,9 +2059,19 @@ class LiveEngine:
         """Execution capabilities the built-in paper broker honors.
 
         Hosts decide paper admission from this report. It says nothing about an
-        injected broker: every other transport still refuses these graphs.
+        injected broker: ``spot_testnet_capabilities`` reports Spot Testnet, and
+        every other transport refuses graphs that need a capability.
         """
         return ExecutionCapabilities((1,), (VALUE_CAPABILITY, RUNTIME_BOUNDARIES_CAPABILITY))
+
+    @staticmethod
+    def spot_testnet_capabilities() -> ExecutionCapabilities:
+        """Execution capabilities an injected Spot Testnet v1 broker session honors.
+
+        Hosts decide Testnet admission from this report. It describes the engine
+        path, not a venue: the broker identity and order shape are checked separately.
+        """
+        return ExecutionCapabilities((1,), (VALUE_CAPABILITY,))
 
     @property
     def profile(self):
@@ -2460,7 +2485,11 @@ class LiveEngine:
             self._emit(EventType.FILTER_REJECTED, {"direction": direction})
             return
         setup = self._strategy.go_long() if direction == "long" else self._strategy.go_short()
-        _validate_live_setup(setup, expected_direction=direction)
+        # Cash Spot cannot open a short, and the scoring chain has no direction gate.
+        # A short with a wide target has no valid bracket, so refuse it unchecked.
+        refused_short = direction == "short" and self._broker.target == SPOT_TESTNET
+        if not refused_short:
+            _validate_live_setup(setup, expected_direction=direction)
         side = "buy" if direction == "long" else "sell"
         intent_id = f"entry-{self._bar_index}-{self._trade_id + 1}"
         client_order_id = make_client_order_id(
@@ -2487,7 +2516,7 @@ class LiveEngine:
                 "decision_timestamp_ms": ts + timeframe_ms(self._config.timeframe),
             },
         )
-        if self._spot_testnet_entry_admission is not None:
+        if self._spot_testnet_entry_admission is not None and not refused_short:
             # This host hook has read-only authority. A deferred signal is not
             # a persisted order intent, reservation, or attempted venue mutation.
             admitted = self._spot_testnet_entry_admission(deepcopy(intent))
@@ -2515,6 +2544,9 @@ class LiveEngine:
                 "why_entry": list(setup.why_entry),
             },
         )
+        if refused_short:
+            self._emit_entry_rejected(setup, "spot_short_unsupported")
+            return
         if self._spot is not None:
             if self._spot.production:
                 intent = replace(

@@ -53,7 +53,7 @@ def test_level_semantic_report_is_versioned_and_separate_from_execution():
     assert report["source_history_limit"] == 1000
     assert report["temporal_prefix_limit"] is None
     assert report["supported_modes"] == ["sweep_reclaim", "breakout_retest", "breakout"]
-    assert report["execution_modes"] == ["historical", "paper"]
+    assert report["execution_modes"] == ["historical", "paper", "binance_spot_testnet"]
     assert "paper" not in report["unsupported_modes"]
     assert report["entity_schema"]["additionalProperties"] is False
     assert report["parameter_schema"]["required"] == [

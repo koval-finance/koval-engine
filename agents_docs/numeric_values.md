@@ -1,17 +1,19 @@
 # Historical numeric values and conditions
 
 This is a primary-symbol, primary-timeframe graph primitive contract. It does
-not change order matching, fixed risk, position exits or any sandbox, Testnet
-or production admission. All seven nodes require `numeric_values_v1` through the
+not change order matching, fixed risk, position exits or any sandbox or
+production admission. All seven nodes require `numeric_values_v1` through the
 existing execution capability negotiation. A historical plugin must implement and
 advertise it explicitly; an entry-capable plugin is not sufficient.
 
-MIT LiveEngine runs these graphs on the built-in paper broker only.
-`LiveEngine.paper_capabilities() -> ExecutionCapabilities` reports what that broker
+MIT LiveEngine runs these graphs on the built-in paper broker and on an explicitly
+injected Spot Testnet v1 broker.
+`LiveEngine.paper_capabilities() -> ExecutionCapabilities` reports what the paper broker
 executes, currently contract 1 with `numeric_values_v1` and `runtime_boundaries_v1`.
-Every other injected broker, including Testnet, sandbox and production, still refuses
-the capability before broker/feed/session effects. Numeric paper scope matches the
-historical one:
+`LiveEngine.spot_testnet_capabilities() -> ExecutionCapabilities` reports contract 1 with
+`numeric_values_v1`. Every other injected broker, including sandbox and production,
+still refuses the capability before broker/feed/session effects. Numeric paper scope
+matches the historical one:
 `exchange="binance"`, `market="spot"`, no `higher_timeframe`, the
 `paper_ohlcv_realistic_v2` profile with leverage 1, `max_window` equal to
 `DEFAULT_HISTORY_BARS` (1000), and `graph_required_history_bars(graph)` no larger than
@@ -19,6 +21,11 @@ that. The window must be exact because EMA, ATR and ADX are seeded from all of i
 size gives other values and other trades. Anything else raises `ValueError` starting
 with `numeric paper scope`. An `execution_proxy` is inside the scope: volume limits and
 submission latency apply to these graphs as they do historically.
+
+Spot Testnet has the same scope except the cost profile, which it does not have. Its
+refusals start with `numeric Spot Testnet scope requires`. The
+[Spot Testnet contract](spot_testnet_contract.md#signal-graphs) defines the order these
+graphs may send there and the limits of that support.
 
 ## Public imports
 
@@ -180,8 +187,12 @@ first decision: a condition that is already true then can fire an edge, and a se
 during warmup is not known. The warmup length is part of the run and can move the first
 entry. Compare runs only when their warmup starts and ends on the same candles.
 
-This capability must never be advertised for observed-receive, Testnet, sandbox,
-production or HTF semantics. Those require a separately accepted binding and capability.
+Spot Testnet sessions use the same candle-close availability and timing rules. Testnet
+candles are not real market candles, so equal rules do not make the values equal to
+those of a historical or paper run on market data.
+
+This capability must never be advertised for observed-receive, sandbox, production or
+HTF semantics. Those require a separately accepted binding and capability.
 
 `strategy_indicator_series(graph, candles, *, timeframe,
 history_bars=DEFAULT_HISTORY_BARS, symbol=None)` keeps legacy output unchanged.
@@ -367,10 +378,10 @@ the generic evaluator and do not introduce matching or broker capabilities.
 Existing numeric_values_v1 alone does not identify historical condition engine bytes. Hosts must
 check the new discovery schema and exact artifact identity, then prove their
 plugin's timing/arrays/evidence/state path separately. Discovery declares only
-historical_ideal_close_v1, modes=[historical, paper], primary context,
-adapter_execution_verified=false and adapter_resume_supported=false. Here paper means
-the built-in paper broker; exchange sandbox/Testnet, live, HTF and cross-symbol
-semantics remain closed.
+historical_ideal_close_v1, modes=[historical, paper, binance_spot_testnet], primary
+context, adapter_execution_verified=false and adapter_resume_supported=false. Here paper
+means the built-in paper broker and binance_spot_testnet means an injected Spot Testnet
+v1 broker; exchange sandbox, live, HTF and cross-symbol semantics remain closed.
 No adapter execution/support claim follows from source inspection or this report.
 
 Portable literal value/hold/edge/evidence/state expectations and snapshot/suffix

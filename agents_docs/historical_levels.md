@@ -159,7 +159,9 @@ for level admission on a backtest plugin. Both `adapter_execution_verified` and
 `historical_ideal_close_v1` semantics only. The built-in paper broker runs level graphs
 with the same candle-close availability, within the
 [numeric paper scope](numeric_values.md); receive time is evidence kept by the host.
-Sandbox, Spot Testnet, live, recipes, HTF and cross-symbol use are unsupported.
+An injected Spot Testnet v1 broker runs them within the
+[Testnet signal scope](spot_testnet_contract.md#signal-graphs).
+Sandbox, live, recipes, HTF and cross-symbol use are unsupported.
 
 ## Portable examples and receiving-runtime proof
 
