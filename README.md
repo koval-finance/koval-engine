@@ -18,7 +18,7 @@ What runs where:
 
 | | Paper | Binance Futures testnet | Binance Spot Testnet | Binance Spot production |
 |---|---|---|---|---|
-| Broker | Built in | Built in | You inject it | You inject it |
+| Connection to the exchange | Not needed | Built in | Your application provides it | Your application provides it |
 | Direction | Long and short; Spot is long only | Long and short | Long only | Long only |
 | Entry orders | Market, limit, stop | Market, limit, stop | Market | Market |
 | Fixed stop and target | Yes | Yes | Yes | Yes |
@@ -27,7 +27,7 @@ What runs where:
 | Numeric, condition and level graphs | Yes (Spot) | No | Yes | No |
 | Spot DCA and Grid | Yes | No | Yes | No |
 
-- The Spot Testnet and production columns are contracts for a broker that your application supplies. The engine ships no Spot transport and no credentials handling for them.
+- On Binance Spot, Testnet and production, the engine runs the strategy and decides on the orders, protection and accounting. Your application provides the broker object that signs requests and calls the exchange API, because this package ships no Spot client. The interface is in the [Testnet contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/spot_testnet_contract.md).
 - The Spot Testnet paths are tested with a scripted broker, which proves nothing about how the venue behaves.
 - WhiteBIT is supported for market data only.
 - Backtests need a separate plugin. See the Backtesting section below.
