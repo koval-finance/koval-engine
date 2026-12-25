@@ -2,8 +2,9 @@
 
 This additive MIT contract implements cash-funded price-drop DCA and fixed
 arithmetic buy-first Grid for one Binance Spot symbol/timeframe. It supplies pure
-controllers, accounting, deterministic paper matching and shared adapter fixtures.
-It supplies no exchange transport. These recipes do not establish profitability.
+controllers, accounting, deterministic paper matching, a Spot Testnet session for a
+host-owned broker and shared adapter fixtures. It supplies no exchange transport.
+These recipes do not establish profitability.
 
 ## Compatibility and admission
 
@@ -15,7 +16,8 @@ omitting explicit host flags cannot bypass negotiation. Graph validation permits
 exactly one recipe terminal and refuses mixed legacy execution terminals or a
 consumed recipe output. A connected start policy is required.
 
-Use `koval.engine.spot_multi_order.SpotPaperSessionV1`, a dedicated paper lane.
+Use `koval.engine.spot_multi_order.SpotPaperSessionV1` for paper and
+`SpotVenueSessionV1` for Spot Testnet; both make the same decisions.
 Existing LiveEngine/PaperBroker profiles and Spot Testnet v1 refuse these nodes.
 The existing graph first-order bridge, TradeSetup, bracket semantics, profiles,
 hashes and default execution contract remain unchanged. Engine protocol stays 2.
@@ -63,7 +65,11 @@ restored accounting values are not truncated to the input scale.
 Grid points are arithmetic and floored once to a common price tick. Reject
 duplicate normalized points. Select initial points strictly below the activation
 close, excluding the upper endpoint; activation must be inside the range and
-select at least one bid. The selected slot set stays fixed. No initial base or
+select at least one bid. A start signal that cannot be followed is a recorded
+refusal, not an error: the phase stays `idle`, `basket.refusal_reason` is
+`grid_outside_range`, `grid_no_free_bid` or `grid_insufficient_cash`, the trace gets a
+`refusal` row, and the next signal tries again. This holds in every mode, also in a
+backtest. The selected slot set stays fixed. No initial base or
 unbacked asks are created. DCA addition BUY prices are floored; target/stop prices
 are ceiled. Reject normalized duplicate additions or additions at/below the stop.
 Requested/admitted slot quantities remain visible; rearm preserves admitted size.
@@ -88,16 +94,23 @@ Import the following from `koval.engine.spot_multi_order`:
 - `apply_spot_event`, `apply_spot_fee_valuation`, `reconcile_spot_state` reduce
   attributed facts without I/O. Raw event replay alone does not authorize dispatch.
 - `export_spot_state`, `restore_spot_state(..., expected_binding=...)` exchange
-  strict, checksummed `koval_spot_session_state_v1` envelopes.
+  strict, checksummed `koval_spot_session_state_v2` envelopes. `read_spot_state` opens
+  a v1 or v2 envelope for a report and verifies its hash, which for v2 is not
+  `spot_content_hash(envelope["state"])`; v1 cannot be continued.
+- `read_spot_journal(records)` verifies a v1 or v2 paper journal or a venue journal and
+  returns the state it leads to, for a report.
 - `spot_execution_report(state, mark=...)` returns a detached JSON-compatible
   `koval_spot_execution_report_v1` dictionary. Historical adapters transport it
   under `BacktestResult.metrics["spot_execution_v1"]` without changing legacy roots.
 - `compare_spot_execution_reports` returns `SpotConformanceResultV1` with
   `matches` and ordered `differences`. Identity, quantities, reserves and prices
   compare exactly; cash/cost/equity rounding differences must be strictly below
-  the configured tolerance (at most 1e-18), without crossing zero's sign.
+  the configured tolerance (at most 1e-18), without crossing zero's sign. Of a paper
+  and a Testnet report it compares the decisions: orders, prices, sizes and reasons.
+  Fills, times and money are facts of each side.
 
-Binding fixes account/session, symbol/assets, paper/historical mode, graph hash,
+Binding fixes account/session, symbol/assets, mode (`paper`, `historical` or
+`binance_spot_testnet`), graph hash,
 software identity, policy/instrument hashes, starting quote cash, timeframe,
 ending policy and optional half-open evaluation bounds. Initial base is zero.
 No credentials or broker parameters exist on the dedicated paper session.
@@ -229,7 +242,8 @@ candle volume; it cannot claim a complete close when capacity is exhausted.
 Snapshots preserve controller, account, reservations, order generations, processed
 events/fees, source/candle cursors, volume already consumed, graph state/history,
 terminal latches and journal chain. Restore into a fresh identically bound session:
-`restored.restore_state(checkpoint, journal_suffix=committed_records_after_snapshot)`.
+`restored.restore_state(document, journal_suffix=committed_records_after_document)`.
+The document is an exported state or a `checkpoint` record of the journal.
 Verify that the supplied suffix is complete against host storage. Unknown versions,
 software/graph/evidence changes, integrity failures or incomplete candle checkpoints
 are refused. An in-progress candle needs the complete committed suffix through
@@ -237,19 +251,94 @@ its processed boundary; replay must not silently skip its remaining phases.
 Storage callback failure latches the old instance. Unknown outcomes remain
 reconciling; no new identity is used as an implicit retry. There is no automatic
 migration from existing bracket/Testnet snapshots and no silent software upgrade.
-Each pure observation is journaled before it is applied. A failed transition
-retains that pending input for investigation and requires fresh recovery; the old
+A step is stored before the session adopts its state. A failed transition stores its
+input as `observation_failed` for investigation and requires fresh recovery; the old
 instance cannot silently retry or skip the unfinished candle.
+
+## Bounded state and journal
+
+A state keeps the rows of the last 200 candles (orders, events, lots, trace, equity) and
+everything that is still open, however old. Totals continue: the report key `history`
+counts all orders, fills, trace rows and equity points, names the first retained candle
+and says what was dropped. An event or observation of the retained candles is recognized
+as a duplicate or a conflict; an older one is refused as stale. In `historical` mode the
+session also keeps the complete rows in memory, so a backtest report is complete. After a
+restore only the retained rows exist.
+
+`koval_spot_paper_journal_v2` has one record per step: its input, the trace rows it
+produced and the hash of the state after it. The full state is in a `checkpoint` record
+at the start, after every 50 candles and at the end. A restore repeats the steps after the
+document and refuses any different row or hash. Journal v1 opens in `read_spot_journal`
+for a report and cannot be continued.
+
+`tests/engine/test_spot_multi_budgets.py` pins the budgets for 1000 candles, 20 slots and
+an execution at least every second candle.
+
+## Spot Testnet session
+
+`SpotVenueSessionV1(binding, graph, instrument, policy, broker, on_record=...)` runs the
+same reducer against a broker that the host owns. The engine holds no credentials, no
+HTTP and no exchange rules for arranging orders. The binding mode is
+`binance_spot_testnet`; there is no production target. Admission reads the broker by
+static lookups: `target == "binance_spot_testnet"`, a `spot_identity` that equals the
+binding, and callable `apply`, `poll` and `reconcile`.
+
+`SpotVenueBroker.apply(book)` receives the complete wanted state, not commands.
+`SpotVenueBookV1` has a `revision` that only grows, at most one `market` order, the resting
+`buys`, the `targets` from the nearest price, and one `stop` for all sellable coins.
+Every order that must not exist is absent; the broker cancels it. The same book
+twice sends nothing twice. `apply` returns nothing: facts come only from `poll()` and
+`reconcile()`.
+
+What the broker owes the session:
+
+- Events numbered without a gap after the last `source_sequence` of the session.
+- One terminal event for every order that leaves the book, also after a partial fill.
+- `covered` for a target that is not at the exchange because the stop holds its coins,
+  and `accepted` again when it is placed. Only targets can be covered.
+- For a stop that needs several exchange orders: executions under the one
+  `client_order_id`, each with its own `exchange_order_id`.
+- The `generation` of the stop in its events. A changed size keeps the ID and generation;
+  a stop after a cancelled one has a new ID and generation.
+- A `reconcile()` report with every order of the session that is open or that ended since
+  the session last knew it. An order that the exchange never received is `pending` or
+  absent.
+
+`activation_bar` belongs to paper. A broker places a book at once.
+
+The host calls the session from one thread:
+
+- `on_candle(candle)`: closed candle. Executions are read first, then the graph decides.
+- `poll()`: read executions between candles and do what follows from them.
+- `command(command)`, `report(mark=...)`, `export_state()`,
+  `restore_state(document, journal_suffix=...)`, `book`, `capabilities()`.
+
+Rules that differ from paper, because an exchange executes by itself:
+
+- Every step is in the journal (`koval_spot_venue_journal_v1`) before the broker is
+  called. After a restore the last book is applied again, because nobody knows whether
+  the exchange received it.
+- The stop is an order from the first bought coin on and shares the coins with the
+  targets. Its first execution ends the cycle with reason `stop`: the book becomes empty,
+  and what the stop did not sell is sold through `market` after all orders are closed.
+- A closed candle at or below the stop price is the second line of the same rule.
+- A rejected stop sells the coins with reason `stop_rejected`. A rejected target is
+  offered again at the next closed candle.
+- An exception, an invalid report or a sequence gap means that the result is unknown. The
+  session records `unknown_outcome`, sends no book and waits for a complete
+  `reconcile()`. It does not repeat an order under a new ID.
+- Executions after a close belong to the next candle.
 
 ## Shared acceptance and release boundary
 
 `koval.examples.spot_multi_order_fixtures()` loads checksummed bundled JSON cases.
 `run_spot_fixture()` executes their paper or explicitly attributed controller-event
 observations and compares independently specified expectations after each step.
-The 16 fixtures include both zero-cost controls, base/quote/third-asset fees,
+The 20 fixtures include both zero-cost controls, base/quote/third-asset fees,
 partial fills, cancel/fill races, gaps, same-candle levels, first-partial-base stop,
-unknown restart, stale replacements, expiry, rejection, conflicting duplicate IDs
-and deferred fee valuation. Every observation specifies ordered intent, fill and
+unknown restart, stale replacements, expiry, rejection, conflicting duplicate IDs,
+deferred fee valuation, a refused Grid start, a covered target, a stop in two exchange
+orders and a book with an unknown result. Every observation specifies ordered intent, fill and
 order-state expectations alongside its accounting assertions.
 Their inputs include native graph, binding, explicit costs, synthetic instrument
 provenance, chronology, intents/fills, reserves, cost basis, equity and holdings.
@@ -260,8 +349,9 @@ unchanged. Unit tests alone are not adapter acceptance.
 The owner chooses/releases the engine package after review. The historical adapter
 must adopt its released API and independently run every fixture through its public
 loader, then the consuming host must verify the released engine/adapter pair.
-No compatible adapter version is asserted here. Testnet requires a separately
-approved port/transport and independent lifecycle acceptance; v1 stays refused.
+No compatible adapter version is asserted here. The Testnet session is tested against a
+scripted exchange (`tests/engine/spot_venue_script.py`), which proves no venue behavior.
+A real broker needs its own lifecycle acceptance on Testnet.
 
 Update this file when: recipe parameters, public interfaces, accounting, ordering,
 restore, capability or acceptance versions change.

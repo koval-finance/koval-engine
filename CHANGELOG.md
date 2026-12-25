@@ -6,6 +6,58 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.13] - 2026-12-25
+
+### Added
+
+- `SpotVenueSessionV1` runs `exec.spot_grid` and `exec.spot_dca` on Spot Testnet with the
+  decisions of `SpotPaperSessionV1`. The host injects a broker with the protocol
+  `SpotVenueBroker` (`apply`, `poll`, `reconcile`); the engine still has no transport.
+  The broker gets the complete wanted state as a `SpotVenueBookV1`: one market order,
+  the bids, the targets and one stop (`SpotVenueStopV1`) for all sellable coins. An
+  unknown result stops all writes until a complete reconciliation. Production is refused.
+- Binding mode `binance_spot_testnet`, event status `covered` for a target that is not at
+  the exchange because the stop holds its coins, and observation `unknown_outcome`.
+- `read_spot_state` and `read_spot_journal` open documents of 0.12.12 and of this version
+  for a report.
+- `compare_spot_execution_reports` compares the decisions of a paper and a Testnet report.
+- `spot_execution_report()["history"]` counts all orders, fills, trace rows and equity
+  points of a session and says which rows the report still holds. Orders in the report
+  have the new fields `first_fill_price`, `trade_ids` and `closed_bar`; lots have
+  `closed_bar`.
+- Four shared fixtures: `grid_start_refusal`, `covered_target`, `split_stop` and
+  `unknown_apply`. The 16 released files are unchanged.
+
+### Changed
+
+- **A Grid start that cannot be followed is a recorded refusal in paper and in
+  backtests.** Before, a start signal outside the range, without a free bid or without
+  enough cash ended the run with an error. Now the phase stays `idle`,
+  `basket.refusal_reason` is `grid_outside_range`, `grid_no_free_bid` or
+  `grid_insufficient_cash`, and the next signal tries again.
+- A paper Grid/DCA session is bounded: 1000 candles with 20 slots need about 30 MB of
+  journal and 0.03 seconds for the last candle. State and paper reports keep the rows of
+  the last 200 candles and everything that is open; totals and money cover the whole
+  session. A backtest report stays complete. Older duplicates are refused as stale.
+- The paper journal is `koval_spot_paper_journal_v2` and the state is
+  `koval_spot_session_state_v2`. `restore_state` also takes a `checkpoint` record. A v1
+  state or journal can be read but not continued: finish such a session with 0.12.12.
+  The hash of a v2 envelope is not `spot_content_hash(envelope["state"])`; a host verifies
+  an envelope of either version with `read_spot_state(envelope)`.
+- A closed candle at or below the stop price triggers the stop, and executions that a
+  reconciliation delivers count like any other.
+
+### Fixed
+
+- A DCA session or backtest could end with `SELL exceeds attributed lot inventory`, or
+  with a validation error for a lot cost of -1e-254, after a target was filled in parts.
+  Both were rounding residues of a proportional sale. A lot or basket that is sold whole
+  now releases its whole cost.
+
+Limits: the Testnet session is tested with a scripted exchange, which proves no venue
+behavior. The stop, the targets and the size limits of a real exchange are arranged by
+the host's broker.
+
 ## [0.12.12] - 2026-12-25
 
 ### Added
@@ -761,7 +813,8 @@ First public release.
 - The MIT/GPL boundary is enforced by a test rather than by convention: no file in this package may import Backtrader.
 - Releases are published to PyPI through Trusted Publishing (OIDC) with PEP 740 attestations. No long-lived PyPI credential is used in CI.
 
-[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.12...HEAD
+[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.13...HEAD
+[0.12.13]: https://github.com/koval-finance/koval-engine/compare/v0.12.12...v0.12.13
 [0.12.12]: https://github.com/koval-finance/koval-engine/compare/v0.12.11...v0.12.12
 [0.12.11]: https://github.com/koval-finance/koval-engine/compare/v0.12.10...v0.12.11
 [0.12.10]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...v0.12.10

@@ -1,0 +1,1842 @@
+{
+  "version": "koval_spot_fixture_v1",
+  "id": "split_stop",
+  "driver": "controller_events",
+  "ordering_policy": "open_low_high_close",
+  "graph": {
+    "blocks": [
+      {
+        "id": "start",
+        "type": "policy.ema_trend",
+        "params": {
+          "period": 2,
+          "direction": "bullish"
+        }
+      },
+      {
+        "id": "recipe",
+        "type": "exec.spot_grid",
+        "params": {
+          "version": 1,
+          "budget_quote": "200",
+          "fee_reserve_quote": "0",
+          "lower_price": "9",
+          "upper_price": "11",
+          "intervals": 2,
+          "quantity_per_slot": "10",
+          "stop_price": "8"
+        }
+      }
+    ],
+    "connections": [
+      {
+        "from": "start",
+        "from_port": "policy",
+        "to": "recipe",
+        "to_port": "start"
+      }
+    ]
+  },
+  "binding": {
+    "version": "koval_spot_multi_order_v1",
+    "account_id": "a-split_stop",
+    "session_id": "split_stop",
+    "symbol": "BTCUSDT",
+    "base_asset": "BTC",
+    "quote_asset": "USDT",
+    "exchange": "binance",
+    "market": "spot",
+    "mode": "paper",
+    "timeframe": "1m",
+    "graph_sha256": "8d2f7ed4326da0468e49e7942ee378c6d80a65ff8e7006ec856dc297259f5188",
+    "software_identity": "unreleased-control",
+    "policy_sha256": "d04bdab009015956fb3f05efc95af19217f0b948f0d294b90cd3b058aca03c74",
+    "instrument_sha256": "fb14daf30c80c540522ffa696726622d2e5f3c69e0f036e725c29b90ee6961cb",
+    "initial_quote_cash": "200",
+    "end_of_data_policy": "stop_and_hold",
+    "evaluation_start_ms": null,
+    "evaluation_end_ms": null,
+    "initial_peak_equity": null
+  },
+  "recipe": {
+    "kind": "grid",
+    "params": {
+      "version": 1,
+      "budget_quote": "200",
+      "fee_reserve_quote": "0",
+      "lower_price": "9",
+      "upper_price": "11",
+      "intervals": 2,
+      "quantity_per_slot": "10",
+      "stop_price": "8"
+    }
+  },
+  "instrument": {
+    "version": "koval_spot_instrument_v1",
+    "evidence_id": "synthetic",
+    "symbol": "BTCUSDT",
+    "base_asset": "BTC",
+    "quote_asset": "USDT",
+    "exchange": "binance",
+    "market": "spot",
+    "source": "independent synthetic accounting control",
+    "status": "synthetic_fixture",
+    "effective_from_ms": 0,
+    "effective_to_ms": 1000000000,
+    "acquired_at_ms": 0,
+    "price_tick": "0.000000000000000001",
+    "quantity_step": "0.000000000000000001",
+    "market_quantity_step": "0.000000000000000001",
+    "minimum_quantity": "0.00000001",
+    "maximum_quantity": "1000000",
+    "minimum_notional": "0.000001",
+    "maximum_notional": "1000000",
+    "minimum_price": "0.00000001",
+    "maximum_price": "1000000",
+    "maximum_open_orders": 128,
+    "market_minimum_quantity": null,
+    "market_maximum_quantity": null,
+    "apply_notional_to_market": true,
+    "price_band_low": null,
+    "price_band_high": null,
+    "price_band_source": null,
+    "unknown_active_filters": []
+  },
+  "policy": {
+    "version": "koval_spot_ohlcv_v1",
+    "path": "open_low_high_close",
+    "policy_id": "explicit-control",
+    "maker_fee_bps": "0",
+    "taker_fee_bps": "0",
+    "fee_asset": "USDT",
+    "fee_source": "synthetic explicit zero fees",
+    "buy_quote_fee_cap_bps": "0",
+    "sell_base_fee_cap_bps": "0",
+    "spread_bps": "0",
+    "slippage_bps": "0",
+    "maximum_volume_participation": "1",
+    "expires_after_bars": null,
+    "third_asset_quote_price": null,
+    "third_asset_allowance_quote": "0"
+  },
+  "instrument_content_sha256": "fb14daf30c80c540522ffa696726622d2e5f3c69e0f036e725c29b90ee6961cb",
+  "provenance": "synthetic independent accounting control; no observed venue filters or queue claims",
+  "observations": [
+    {
+      "kind": "closed_bar",
+      "payload": {
+        "bar_index": 0,
+        "close": "11",
+        "start": true
+      },
+      "expected": {
+        "quote_cash": "200",
+        "base_quantity": "0",
+        "inventory_cost": "0",
+        "quote_reserved": "190",
+        "base_reserved": "0",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "200",
+        "terminal_holding": "0",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "90",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "100",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          }
+        ],
+        "fills": [],
+        "reconciliation_required": false
+      },
+      "mark": "11"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e1",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "exchange_order_id": "b0",
+            "generation": 0,
+            "source_sequence": 1,
+            "timestamp_ms": 1,
+            "side": "buy",
+            "purpose": "grid_buy",
+            "status": "accepted",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          },
+          {
+            "event_id": "e2",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "exchange_order_id": "b1",
+            "generation": 0,
+            "source_sequence": 2,
+            "timestamp_ms": 2,
+            "side": "buy",
+            "purpose": "grid_buy",
+            "status": "accepted",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "200",
+        "base_quantity": "0",
+        "inventory_cost": "0",
+        "quote_reserved": "190",
+        "base_reserved": "0",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "200",
+        "terminal_holding": "0",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "90",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "100",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          }
+        ],
+        "fills": [],
+        "reconciliation_required": false
+      },
+      "mark": "11"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e3",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "exchange_order_id": "b1",
+            "generation": 0,
+            "source_sequence": 3,
+            "timestamp_ms": 3,
+            "side": "buy",
+            "purpose": "grid_buy",
+            "status": "filled",
+            "quantity": "10",
+            "quote_notional": "100",
+            "cumulative_quantity": "10",
+            "cumulative_quote": "100",
+            "fees": [],
+            "price": "10",
+            "trade_id": "t3"
+          },
+          {
+            "event_id": "e4",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "exchange_order_id": "b0",
+            "generation": 0,
+            "source_sequence": 4,
+            "timestamp_ms": 4,
+            "side": "buy",
+            "purpose": "grid_buy",
+            "status": "filled",
+            "quantity": "10",
+            "quote_notional": "90",
+            "cumulative_quantity": "10",
+            "cumulative_quote": "90",
+            "fees": [],
+            "price": "9",
+            "trade_id": "t4"
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "10",
+        "base_quantity": "20",
+        "inventory_cost": "190",
+        "quote_reserved": "0",
+        "base_reserved": "0",
+        "free_quote": "10",
+        "free_base": "20",
+        "realized_profit": "0",
+        "net_equity": "190",
+        "terminal_holding": "20",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "9"
+    },
+    {
+      "kind": "simulator_reconciliation",
+      "payload": {},
+      "expected": {
+        "quote_cash": "10",
+        "base_quantity": "20",
+        "inventory_cost": "190",
+        "quote_reserved": "0",
+        "base_reserved": "20",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "190",
+        "terminal_holding": "20",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "9"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e5",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "exchange_order_id": "s0",
+            "generation": 0,
+            "source_sequence": 5,
+            "timestamp_ms": 5,
+            "side": "sell",
+            "purpose": "grid_sell",
+            "status": "accepted",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          },
+          {
+            "event_id": "e6",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "exchange_order_id": "s1",
+            "generation": 0,
+            "source_sequence": 6,
+            "timestamp_ms": 6,
+            "side": "sell",
+            "purpose": "grid_sell",
+            "status": "accepted",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "10",
+        "base_quantity": "20",
+        "inventory_cost": "190",
+        "quote_reserved": "0",
+        "base_reserved": "20",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "190",
+        "terminal_holding": "20",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "9"
+    },
+    {
+      "kind": "submit_request",
+      "payload": {
+        "account_id": "a-split_stop",
+        "session_id": "split_stop",
+        "symbol": "BTCUSDT",
+        "intent_id": "stop-1",
+        "client_order_id": "stop-1",
+        "cycle_id": "c1",
+        "slot_id": "stop",
+        "generation": 0,
+        "side": "sell",
+        "order_type": "market",
+        "purpose": "flatten",
+        "quantity": "20",
+        "activation_bar": 1
+      },
+      "expected": {
+        "quote_cash": "10",
+        "base_quantity": "20",
+        "inventory_cost": "190",
+        "quote_reserved": "0",
+        "base_reserved": "20",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "190",
+        "terminal_holding": "20",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "9"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e7",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "stop-1",
+            "exchange_order_id": "stop-a",
+            "generation": 0,
+            "source_sequence": 7,
+            "timestamp_ms": 7,
+            "side": "sell",
+            "purpose": "flatten",
+            "status": "accepted",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "10",
+        "base_quantity": "20",
+        "inventory_cost": "190",
+        "quote_reserved": "0",
+        "base_reserved": "20",
+        "free_quote": "10",
+        "free_base": "0",
+        "realized_profit": "0",
+        "net_equity": "190",
+        "terminal_holding": "20",
+        "phase": "active",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "accepted",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "9"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e8",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "stop-1",
+            "exchange_order_id": "stop-a",
+            "generation": 0,
+            "source_sequence": 8,
+            "timestamp_ms": 8,
+            "side": "sell",
+            "purpose": "flatten",
+            "status": "partial",
+            "quantity": "5",
+            "quote_notional": "40",
+            "cumulative_quantity": "5",
+            "cumulative_quote": "40",
+            "fees": [],
+            "price": "8",
+            "trade_id": "t8"
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "50",
+        "base_quantity": "15",
+        "inventory_cost": "140",
+        "quote_reserved": "0",
+        "base_reserved": "15",
+        "free_quote": "50",
+        "free_base": "0",
+        "realized_profit": "-10",
+        "net_equity": "170",
+        "terminal_holding": "15",
+        "phase": "stopping",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "5"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "5",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "5",
+            "price": "8",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "8"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e9",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "exchange_order_id": "s0",
+            "generation": 0,
+            "source_sequence": 9,
+            "timestamp_ms": 9,
+            "side": "sell",
+            "purpose": "grid_sell",
+            "status": "partial",
+            "quantity": "4",
+            "quote_notional": "40",
+            "cumulative_quantity": "4",
+            "cumulative_quote": "40",
+            "fees": [],
+            "price": "10",
+            "trade_id": "t9"
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "90",
+        "base_quantity": "11",
+        "inventory_cost": "104",
+        "quote_reserved": "0",
+        "base_reserved": "11",
+        "free_quote": "90",
+        "free_base": "0",
+        "realized_profit": "-6",
+        "net_equity": "178",
+        "terminal_holding": "11",
+        "phase": "stopping",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "4",
+            "reserved_quote": "0",
+            "reserved_base": "1"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "10"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "5",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "5",
+            "price": "8",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "side": "sell",
+            "quantity": "4",
+            "price": "10",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "8"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e10",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "stop-1",
+            "exchange_order_id": "stop-b",
+            "generation": 0,
+            "source_sequence": 10,
+            "timestamp_ms": 10,
+            "side": "sell",
+            "purpose": "flatten",
+            "status": "filled",
+            "quantity": "11",
+            "quote_notional": "86.9",
+            "cumulative_quantity": "16",
+            "cumulative_quote": "126.9",
+            "fees": [],
+            "price": "7.9",
+            "trade_id": "t10"
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "176.9",
+        "base_quantity": "0",
+        "inventory_cost": "0",
+        "quote_reserved": "0",
+        "base_reserved": "0",
+        "free_quote": "176.9",
+        "free_base": "0",
+        "realized_profit": "-23.1",
+        "net_equity": "176.9",
+        "terminal_holding": "0",
+        "phase": "stopping",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "4",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "cancel_pending",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "16",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "5",
+            "price": "8",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "side": "sell",
+            "quantity": "4",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "11",
+            "price": "7.9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "8"
+    },
+    {
+      "kind": "executions",
+      "payload": {
+        "events": [
+          {
+            "event_id": "e11",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "exchange_order_id": "s0",
+            "generation": 0,
+            "source_sequence": 11,
+            "timestamp_ms": 11,
+            "side": "sell",
+            "purpose": "grid_sell",
+            "status": "canceled",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "4",
+            "cumulative_quote": "40",
+            "fees": []
+          },
+          {
+            "event_id": "e12",
+            "account_id": "a-split_stop",
+            "session_id": "split_stop",
+            "symbol": "BTCUSDT",
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "exchange_order_id": "s1",
+            "generation": 0,
+            "source_sequence": 12,
+            "timestamp_ms": 12,
+            "side": "sell",
+            "purpose": "grid_sell",
+            "status": "canceled",
+            "quantity": "0",
+            "quote_notional": "0",
+            "cumulative_quantity": "0",
+            "cumulative_quote": "0",
+            "fees": []
+          }
+        ]
+      },
+      "expected": {
+        "quote_cash": "176.9",
+        "base_quantity": "0",
+        "inventory_cost": "0",
+        "quote_reserved": "0",
+        "base_reserved": "0",
+        "free_quote": "176.9",
+        "free_base": "0",
+        "realized_profit": "-23.1",
+        "net_equity": "176.9",
+        "terminal_holding": "0",
+        "phase": "stopping",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "canceled",
+            "unknown_outcome": null,
+            "filled_quantity": "4",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "canceled",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "16",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "5",
+            "price": "8",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "side": "sell",
+            "quantity": "4",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "11",
+            "price": "7.9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "8"
+    },
+    {
+      "kind": "simulator_reconciliation",
+      "payload": {},
+      "expected": {
+        "quote_cash": "176.9",
+        "base_quantity": "0",
+        "inventory_cost": "0",
+        "quote_reserved": "0",
+        "base_reserved": "0",
+        "free_quote": "176.9",
+        "free_base": "0",
+        "realized_profit": "-23.1",
+        "net_equity": "176.9",
+        "terminal_holding": "0",
+        "phase": "stopped_flat",
+        "order_states": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "10",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "generation": 0,
+            "status": "canceled",
+            "unknown_outcome": null,
+            "filled_quantity": "4",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "generation": 0,
+            "status": "canceled",
+            "unknown_outcome": null,
+            "filled_quantity": "0",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          },
+          {
+            "client_order_id": "stop-1",
+            "generation": 0,
+            "status": "filled",
+            "unknown_outcome": null,
+            "filled_quantity": "16",
+            "reserved_quote": "0",
+            "reserved_base": "0"
+          }
+        ],
+        "intents": [
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "9"
+          },
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "slot_id": "0",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "10"
+          },
+          {
+            "client_order_id": "sm1-73fbe46d7cfa11e8454ac885f82a6cdb",
+            "purpose": "grid_sell",
+            "slot_id": "1",
+            "generation": 0,
+            "quantity": "10",
+            "quote_notional_cap": null,
+            "limit_price": "11"
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "slot_id": "stop",
+            "generation": 0,
+            "quantity": "20",
+            "quote_notional_cap": null,
+            "limit_price": null
+          }
+        ],
+        "fills": [
+          {
+            "client_order_id": "sm1-897f8b6b5a1d59c58ec53862ca72d7b5",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-53d03a86f3952e5269e3eeb8bee64acd",
+            "purpose": "grid_buy",
+            "side": "buy",
+            "quantity": "10",
+            "price": "9",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "5",
+            "price": "8",
+            "fees": []
+          },
+          {
+            "client_order_id": "sm1-d0e5b1bae2fd9820e3443db95e54bf52",
+            "purpose": "grid_sell",
+            "side": "sell",
+            "quantity": "4",
+            "price": "10",
+            "fees": []
+          },
+          {
+            "client_order_id": "stop-1",
+            "purpose": "flatten",
+            "side": "sell",
+            "quantity": "11",
+            "price": "7.9",
+            "fees": []
+          }
+        ],
+        "reconciliation_required": false
+      },
+      "mark": "8"
+    }
+  ]
+}

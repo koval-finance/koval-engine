@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import marshal
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated, Literal
+from functools import cached_property
+from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from koval.engine.spot_numbers import InputNumber, Number, exact
+from koval.engine.spot_numbers import InputNumber, Number, decimal_text, exact, number
 from koval.strategy.schemas import SpotDcaParams, SpotGridParams
 
 ZERO = Decimal(0)
+# Proportional DCA releases divide at 256 digits; a smaller residue is only rounding.
+ROUNDOFF = Decimal("1e-240")
+STATE_V1 = "koval_spot_session_state_v1"
+STATE_V2 = "koval_spot_session_state_v2"
+RETAINED_CANDLES = 200
+VENUE_MODE = "binance_spot_testnet"
+STOP_SLOT = "stop"
 TERMINAL = frozenset({"filled", "canceled", "expired", "rejected"})
 FEATURES = (
     "spot_multi_order_v1",
@@ -32,15 +42,68 @@ class Value(BaseModel):
     )
 
 
+class Entry(Value):
+    """An immutable value: copies of a state share it, a change makes a new one."""
+
+    model_config = ConfigDict(frozen=True)
+    # A slot, not a field: pydantic never copies, compares or validates it.
+    __slots__ = ("_json_row",)
+
+    @property
+    def json_row(self) -> dict:
+        try:
+            return self._json_row
+        except AttributeError:
+            object.__setattr__(self, "_json_row", self.model_dump(mode="json"))
+            return self._json_row
+
+
+def json_copy(value):
+    """A detached copy of plain JSON values, several times faster than ``deepcopy``."""
+    return marshal.loads(marshal.dumps(value))
+
+
+def is_stop(intent) -> bool:
+    """The protective stop covers the coins of the targets, so it reserves none itself."""
+    return intent.purpose == "flatten" and intent.slot_id == STOP_SLOT
+
+
+def live_bar(state) -> int:
+    """The candle that is trading now: after a closed candle it is the next one."""
+    closed = state.bar_index < 0 or str(state.bar_index) in state.closed_bar_digests
+    return state.bar_index + closed
+
+
+def withdrawn(state, order) -> bool:
+    """The session asked for the end of this order, or its life in candles is over."""
+    life = order.intent.expires_after_bars
+    return bool(
+        order.cancel_command_id or life and live_bar(state) >= order.intent.activation_bar + life
+    )
+
+
+def canonical_json(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def spot_content_hash(value) -> str:
+    """Hash canonical JSON. A record refers to a state document by the document's own hash."""
     if isinstance(value, BaseModel):
         value = value.model_dump(mode="json")
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    ).hexdigest()
+    if isinstance(value, dict):
+        document = value.get("state")
+        if isinstance(document, dict) and document.get("version") == STATE_V2:
+            if "sha256" in document:
+                reference = {"version": STATE_V2, "sha256": document["sha256"]}
+                value = {**value, "state": reference}
+    return text_sha256(canonical_json(value))
 
 
-class SpotBindingV1(Value):
+class SpotBindingV1(Entry):
     version: Literal["koval_spot_multi_order_v1"] = "koval_spot_multi_order_v1"
     account_id: Id
     session_id: Id
@@ -49,7 +112,7 @@ class SpotBindingV1(Value):
     quote_asset: Id
     exchange: Literal["binance"] = "binance"
     market: Literal["spot"] = "spot"
-    mode: Literal["paper", "historical"] = "paper"
+    mode: Literal["paper", "historical", "binance_spot_testnet"] = "paper"
     timeframe: Id
     graph_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     software_identity: Id
@@ -78,7 +141,7 @@ class SpotBindingV1(Value):
         return self
 
 
-class SpotInstrumentEvidenceV1(Value):
+class SpotInstrumentEvidenceV1(Entry):
     version: Literal["koval_spot_instrument_v1"] = "koval_spot_instrument_v1"
     evidence_id: Id
     symbol: Id
@@ -131,7 +194,7 @@ class SpotInstrumentEvidenceV1(Value):
         return self
 
 
-class SpotFillPolicyV1(Value):
+class SpotFillPolicyV1(Entry):
     version: Literal["koval_spot_ohlcv_v1"] = "koval_spot_ohlcv_v1"
     path: Literal["open_low_high_close"] = "open_low_high_close"
     policy_id: Id
@@ -149,7 +212,7 @@ class SpotFillPolicyV1(Value):
     third_asset_allowance_quote: InputNumber = Decimal(0)
 
 
-class SpotRecipeV1(Value):
+class SpotRecipeV1(Entry):
     kind: Literal["dca", "grid"]
     params: dict
 
@@ -162,7 +225,7 @@ class SpotRecipeV1(Value):
         return self
 
 
-class SpotOrderIntentV1(Value):
+class SpotOrderIntentV1(Entry):
     account_id: Id
     session_id: Id
     symbol: Id
@@ -214,14 +277,14 @@ class SpotReplaceIntentV1(SpotCancelIntentV1):
     replacement: SpotOrderIntentV1
 
 
-class SpotFeeV1(Value):
+class SpotFeeV1(Entry):
     asset: Id
     quantity: Nonnegative
     quote_value: Nonnegative | None = None
     source: str | None = None
 
 
-class SpotExecutionEventV1(Value):
+class SpotExecutionEventV1(Entry):
     event_id: Id
     account_id: Id
     session_id: Id
@@ -233,7 +296,9 @@ class SpotExecutionEventV1(Value):
     timestamp_ms: Count
     side: Literal["buy", "sell"]
     purpose: Literal["base", "addition", "grid_buy", "grid_sell", "target", "flatten"]
-    status: Literal["accepted", "partial", "filled", "canceled", "expired", "rejected", "unknown"]
+    status: Literal[
+        "accepted", "covered", "partial", "filled", "canceled", "expired", "rejected", "unknown"
+    ]
     trade_id: Id | None = None
     quantity: Nonnegative = ZERO
     price: Nonnegative | None = None
@@ -255,12 +320,20 @@ class SpotExecutionEventV1(Value):
                 raise ValueError("invalid execution delta/notional")
         elif self.price is not None or self.quote_notional or self.fees or self.trade_id:
             raise ValueError("zero delta status must have no price/notional/fees/trade")
-        if self.status not in {"rejected", "unknown"} and not self.exchange_order_id:
+        if self.status == "covered" and (
+            self.quantity or self.exchange_order_id or self.purpose not in {"target", "grid_sell"}
+        ):
+            raise ValueError("covered is a target that is not at the exchange")
+        # An order may end before it ever reached the exchange.
+        nameless = {"rejected", "unknown", "covered"}
+        if not self.quantity:
+            nameless |= {"canceled", "expired"}
+        if self.status not in nameless and not self.exchange_order_id:
             raise ValueError("accepted execution requires order identity")
         return self
 
 
-class SpotOrderStateV1(Value):
+class SpotOrderStateV1(Entry):
     intent: SpotOrderIntentV1
     status: str = "pending"
     exchange_order_id: str | None = None
@@ -274,9 +347,12 @@ class SpotOrderStateV1(Value):
     allocations: dict[str, Number] = Field(default_factory=dict)
     terminal_bar: int | None = None
     unknown_outcome: Literal["submit", "cancel"] | None = None
+    first_fill_price: Nonnegative | None = None
+    trade_ids: tuple[str, ...] = ()
+    closed_bar: int | None = None
 
 
-class SpotLotV1(Value):
+class SpotLotV1(Entry):
     lot_id: Id
     slot_id: Id
     creation_sequence: Count
@@ -285,6 +361,7 @@ class SpotLotV1(Value):
     bought_base: Nonnegative = ZERO
     bought_quote: Nonnegative = ZERO
     released_fraction: Nonnegative = ZERO
+    closed_bar: int | None = None
 
 
 class SpotAccountStateV1(Value):
@@ -322,8 +399,49 @@ class SpotControllerStateV1(Value):
     last_close_observation: Count = 0
 
 
+class SpotTotals(NamedTuple):
+    """Rows of each append-only table up to a moment in the session."""
+
+    bar: int = -1
+    observations: int = 0
+    events: int = 0
+    trace: int = 0
+    equity_curve: int = 0
+    valuations: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SpotPastCandle:
+    """Everything one closed candle recorded, as canonical JSON that never changes again."""
+
+    text: str
+    sha256: str
+    end: SpotTotals
+
+
+class SpotCandleRow(tuple):
+    @cached_property
+    def text(self) -> str:
+        return ",".join(map(decimal_text, self))
+
+    @cached_property
+    def floats(self) -> tuple[float, ...]:
+        return tuple(map(float, self))
+
+
+def candle_rows(rows):
+    return [
+        row
+        if type(row) is SpotCandleRow
+        else SpotCandleRow(map(number, row.split(",") if isinstance(row, str) else row))
+        for row in rows
+    ]
+
+
 class SpotSessionStateV1(Value):
-    version: Literal["koval_spot_session_state_v1"] = "koval_spot_session_state_v1"
+    """Copies are detached containers over shared immutable rows; never edit a row in place."""
+
+    version: Literal["koval_spot_session_state_v1", "koval_spot_session_state_v2"] = STATE_V2
     binding: SpotBindingV1
     recipe: SpotRecipeV1
     instrument: SpotInstrumentEvidenceV1
@@ -352,7 +470,7 @@ class SpotSessionStateV1(Value):
     commands: dict[str, dict] = Field(default_factory=dict)
     valuations: dict[str, dict] = Field(default_factory=dict)
     graph_state: dict = Field(default_factory=dict)
-    history: list[list[Number]] = Field(default_factory=list)
+    history: Annotated[list, BeforeValidator(candle_rows)] = Field(default_factory=list)
     journal_sequence: Count = 0
     journal_sha256: str | None = None
     stop_reference_bar: int | None = None
@@ -367,6 +485,32 @@ class SpotSessionStateV1(Value):
     crossing_digests: dict[str, str] = Field(default_factory=dict)
     bar_ids: dict[str, str] = Field(default_factory=dict)
     closed_bar_digests: dict[str, str] = Field(default_factory=dict)
+    order_sequence: Count = 0
+    fill_count: Count = 0
+    filled_orders: dict[str, int] = Field(default_factory=dict)
+    venue_book: dict | None = None
+    # Closed candles still kept, where they begin, and where the open candle begins.
+    past: list[Any] = Field(default_factory=list)
+    floor: SpotTotals = SpotTotals(bar=-2)
+    opened: SpotTotals = SpotTotals()
+    # What this object no longer holds. A historical host keeps all rows in memory.
+    dropped: SpotTotals = SpotTotals(bar=-2)
+
+    def __copy__(self):
+        copied = super().__copy__()
+        fields = copied.__dict__
+        for name, value in fields.items():
+            if type(value) in (dict, list):
+                fields[name] = value.copy()
+        account = fields["account"] = self.account.__copy__()
+        for name in ("fees_by_asset", "fee_records", "lots"):
+            account.__dict__[name] = getattr(account, name).copy()
+        controller = fields["controller"] = self.controller.__copy__()
+        controller.__dict__["slots"] = {k: dict(v) for k, v in controller.slots.items()}
+        return copied
+
+    def __deepcopy__(self, memo=None):
+        return self.__copy__()
 
 
 class SpotPricePayloadV1(Value):
@@ -417,7 +561,7 @@ class SpotReconciliationV1(Value):
     fee_valuations: tuple[dict, ...] = ()
 
 
-class SpotFeeValuationV1(Value):
+class SpotFeeValuationV1(Entry):
     valuation_id: Id
     account_id: Id
     session_id: Id
@@ -435,7 +579,15 @@ class SpotObservationV1(Value):
     observation_id: Id
     sequence: Count
     timestamp_ms: Count
-    kind: Literal["closed_bar", "price", "executions", "command", "reconciliation", "fee_valuation"]
+    kind: Literal[
+        "closed_bar",
+        "price",
+        "executions",
+        "command",
+        "reconciliation",
+        "fee_valuation",
+        "unknown_outcome",
+    ]
     payload: dict
 
 
@@ -450,6 +602,24 @@ class SpotTransitionV1(Value):
     state: SpotSessionStateV1
     decisions: SpotDecisionV1
     records: list[dict]
+
+
+class SpotVenueStopV1(Value):
+    client_order_id: Id
+    price: Positive
+    quantity: Positive
+    generation: Count = 0
+
+
+class SpotVenueBookV1(Value):
+    """Everything that must exist at the exchange; what is missing here must leave it."""
+
+    version: Literal["koval_spot_venue_book_v1"] = "koval_spot_venue_book_v1"
+    revision: Count = 0
+    market: SpotOrderIntentV1 | None = None
+    buys: tuple[SpotOrderIntentV1, ...] = ()
+    targets: tuple[SpotOrderIntentV1, ...] = ()
+    stop: SpotVenueStopV1 | None = None
 
 
 class SpotAccountingViolation(ValueError):

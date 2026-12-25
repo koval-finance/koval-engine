@@ -9,32 +9,46 @@ from .account import (
     reconcile_spot_state,
     submit_spot_order,
 )
-from .controllers import dca_decide, grid_decide, terminal_decisions, trigger_terminal
+from .controllers import dca_decide, grid_decide, protect, terminal_decisions, trigger_terminal
 from .models import (
+    VENUE_MODE,
     SpotClosedBarPayloadV1,
     SpotDecisionV1,
     SpotObservationV1,
     SpotPricePayloadV1,
     SpotTransitionV1,
+    json_copy,
     spot_content_hash,
 )
+from .retention import open_candle, totals, trace_since
+
+
+def _transition(state, decisions=None, records=()):
+    # The state was built here; validating it again would copy the whole session.
+    return SpotTransitionV1.model_construct(
+        state=state, decisions=decisions or SpotDecisionV1(), records=json_copy(list(records))
+    )
 
 
 @exact
 def advance_spot(state, observation):
     observation = SpotObservationV1.model_validate(observation)
+    if 0 < observation.sequence <= state.floor.observations:
+        raise ValueError("stale Spot observation is older than the retained candles")
     digest = spot_content_hash(observation)
     prior = state.observations.get(observation.observation_id)
     if prior:
         if prior != digest:
             raise ValueError("conflicting observation ID")
-        return SpotTransitionV1(
-            state=state.model_copy(deep=True), decisions=SpotDecisionV1(), records=[]
-        )
+        return _transition(state.model_copy(deep=True))
     if observation.sequence != state.observation_sequence + 1:
         raise ValueError("Spot observation sequence mismatch")
     candidate = state.model_copy(deep=True)
-    before = len(candidate.trace)
+    index = observation.payload.get("bar_index")
+    if observation.kind not in {"price", "closed_bar"} or type(index) is not int:
+        index = candidate.bar_index
+    open_candle(candidate, max(index, candidate.bar_index))
+    before = totals(candidate).trace
     candidate.observations[observation.observation_id] = digest
     candidate.observation_sequence = observation.sequence
     payload = observation.payload
@@ -45,6 +59,11 @@ def advance_spot(state, observation):
             candidate = apply_spot_event(candidate, event)
     elif observation.kind == "reconciliation":
         candidate = reconcile_spot_state(candidate, payload)
+    elif observation.kind == "unknown_outcome":
+        if set(payload) != {"operation", "error"}:
+            raise ValueError("invalid unknown outcome fields")
+        candidate.reconciliation_required = True
+        candidate.trace.append({"kind": "unknown_outcome", **payload})
     elif observation.kind == "fee_valuation":
         candidate = apply_spot_fee_valuation(candidate, payload)
     elif observation.kind in {"price", "closed_bar"}:
@@ -70,6 +89,8 @@ def advance_spot(state, observation):
             raise ValueError("stale/invalid Spot bar index")
         if observation.kind == "price":
             bar_key = str(index)
+            if bar_key not in candidate.bar_ids:
+                candidate.bar_ids, candidate.crossing_digests = {}, {}
             bar_id = payload.get("bar_id", candidate.bar_ids.get(bar_key, bar_key))
             if bar_key in candidate.bar_ids and candidate.bar_ids[bar_key] != bar_id:
                 raise ValueError("conflicting price candle identity")
@@ -87,7 +108,7 @@ def advance_spot(state, observation):
             if prior_crossing:
                 if prior_crossing != crossing_digest:
                     raise ValueError("conflicting price crossing")
-                return SpotTransitionV1(state=candidate, decisions=SpotDecisionV1(), records=[])
+                return _transition(candidate)
             if candidate.price_bar == index and (
                 phase < candidate.price_phase or crossing <= candidate.price_crossing_index
             ):
@@ -104,8 +125,8 @@ def advance_spot(state, observation):
             if bar_key in candidate.closed_bar_digests:
                 if candidate.closed_bar_digests[bar_key] != closed_digest:
                     raise ValueError("conflicting closed candle identity")
-                return SpotTransitionV1(state=candidate, decisions=SpotDecisionV1(), records=[])
-            candidate.closed_bar_digests[bar_key] = closed_digest
+                return _transition(candidate)
+            candidate.closed_bar_digests = {bar_key: closed_digest}
         candidate.bar_index = index
         mark = number(payload["price"] if observation.kind == "price" else payload["close"])
         if mark <= 0:
@@ -176,4 +197,7 @@ def advance_spot(state, observation):
             cycle_reserve=candidate.account.cycle_reserve,
             cleanup_reserve=candidate.account.cleanup_reserve,
         )
-    return SpotTransitionV1(state=candidate, decisions=decision, records=candidate.trace[before:])
+    blocked = candidate.reconciliation_required or candidate.quarantine
+    if candidate.binding.mode == VENUE_MODE and not blocked:
+        candidate = protect(candidate)
+    return _transition(candidate, decision, trace_since(candidate, before))

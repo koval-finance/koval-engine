@@ -32,6 +32,15 @@ incomplete venue evidence, including synthetic response regressions.
 `test_sandbox_uncertain_entry.py` checks that uncertain orders cannot be blindly
 resubmitted. These offline tests do not authenticate to any exchange.
 
+`test_spot_venue_parity.py` runs paper and the Testnet session on the same candles, then
+restarts at every record and fails every broker call once. The exchange is scripted.
+
+## The `slow` marker
+
+Tests marked `slow` measure time and size budgets of a long session. They are part of the
+full gate and are not deselected anywhere. Leave them out while you iterate with
+`-m "not backtrader and not slow"`. Do not run them beside other heavy work.
+
 ## The `backtrader` marker
 
 Tests marked `backtrader` exercise a separately distributed GPL plugin —

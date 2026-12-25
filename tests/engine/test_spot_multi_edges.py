@@ -341,10 +341,9 @@ def test_incomplete_candle_checkpoint_requires_complete_committed_suffix():
     suffix_start = len(records)
     p.on_candle(candle(2, 10))
     suffix = records[suffix_start:]
-    incomplete = suffix[0]["state"]
     fresh = paper()
     with pytest.raises(ValueError, match="incomplete|candle"):
-        fresh.restore_state(incomplete)
+        fresh.restore_state(start, journal_suffix=suffix[:1])
     recovered = paper()
     recovered.restore_state(start, journal_suffix=suffix)
     assert recovered.export_state() == p.export_state()

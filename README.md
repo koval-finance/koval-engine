@@ -77,6 +77,11 @@ Version 0.12.12 adds position management to paper and to an injected Spot Testne
 `trail_pct`, `exec.position_exit` and a disabled take-profit, in every combination.
 `LiveEngine.resume_spot` continues a Testnet strategy after a restart. Production still
 refuses all three.
+Version 0.12.13 runs the bounded Spot DCA/Grid recipes for long sessions on paper and,
+with `SpotVenueSessionV1` and a broker that the host injects, on Spot Testnet. The engine
+still ships no exchange transport, and the Testnet session is tested with a scripted
+exchange. A Grid start that cannot be followed is now a recorded refusal instead of an
+error, also in backtests.
 See the [runtime and plugin migration contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/runtime_contract.md)
 and the [execution realism review](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/realism_review.md).
 

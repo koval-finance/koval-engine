@@ -25,6 +25,10 @@ def test_packaged_acceptance_fixtures_cover_controls_and_execution_edges():
         "rejection",
         "duplicate_conflict",
         "deferred_fee_valuation",
+        "grid_start_refusal",
+        "covered_target",
+        "split_stop",
+        "unknown_apply",
     }
     for fixture in fixtures:
         assert all(
@@ -40,7 +44,7 @@ def test_fixture_checksums_pin_the_exact_published_json_bytes():
 
     root = example_path("spot_multi_order")
     entries = (root / "CHECKSUMS.txt").read_text().splitlines()
-    assert entries
+    assert {entry.split()[1] for entry in entries} == {path.name for path in root.glob("*.json")}
     for entry in entries:
         checksum, name = entry.split()
         assert Path(name).name == name

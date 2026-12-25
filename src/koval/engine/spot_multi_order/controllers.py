@@ -5,13 +5,15 @@ from decimal import Decimal
 from koval.engine.spot_numbers import ceil_step, decimal_text, exact, floor_step
 from koval.strategy.schemas import SpotDcaParams, SpotGridParams
 
-from .account import free_base, free_quote
+from .account import cancel_spot_order, free_base, free_quote, submit_spot_order
 from .models import (
+    STOP_SLOT,
     TERMINAL,
     ZERO,
     SpotControllerStateV1,
     SpotDecisionV1,
     SpotOrderIntentV1,
+    is_stop,
     spot_content_hash,
 )
 from .state import grid_points
@@ -69,7 +71,7 @@ def new_intent(
         parent_order_id=parent,
         terminal_command_id=state.controller.terminal_command_id if purpose == "flatten" else None,
         activation_bar=state.bar_index + 1 if activation is None else activation,
-        expires_after_bars=state.policy.expires_after_bars,
+        expires_after_bars=None if slot == STOP_SLOT else state.policy.expires_after_bars,
     )
 
 
@@ -123,7 +125,9 @@ def terminal_decisions(state, decisions):
     if state.reconciliation_required or state.quarantine:
         c.phase = "reconciling"
         return
-    predecessors = [o for o in state.orders.values() if o.intent.purpose != "flatten"]
+    predecessors = [
+        o for o in state.orders.values() if o.intent.purpose != "flatten" or is_stop(o.intent)
+    ]
     for order in predecessors:
         cancel(decisions, order, c.terminal_command_id)
     if any(not o.terminal_reconciled for o in predecessors):
@@ -133,7 +137,7 @@ def terminal_decisions(state, decisions):
     if c.terminal_action == "stop_and_hold":
         c.phase = "stopped_holding"
         return
-    closes = owned(state, "flatten")
+    closes = [o for o in owned(state, "flatten") if not is_stop(o.intent)]
     if any(not o.terminal_reconciled for o in closes):
         return
     if not state.account.net_base:
@@ -172,22 +176,71 @@ def terminal_decisions(state, decisions):
     c.close_generation += 1
 
 
+@exact
+def protect(state):
+    """Keep one stop order for all sellable base; returns the changed state."""
+    c, rules = state.controller, state.instrument
+    working = [
+        o
+        for o in owned(state, "flatten")
+        if is_stop(o.intent) and o.status not in TERMINAL and not o.cancel_command_id
+    ]
+    quantity = ZERO
+    if c.stop is not None and not c.terminal_action:
+        held = state.account.net_base / (1 + state.policy.sell_base_fee_cap_bps / 10000)
+        quantity = floor_step(held, rules.market_quantity_step)
+        minimum = rules.market_minimum_quantity or rules.minimum_quantity
+        if quantity < minimum or quantity * c.stop < rules.minimum_notional:
+            quantity = ZERO
+    if not working:
+        if not quantity:
+            return state
+        return submit_spot_order(state, new_intent(state, "flatten", STOP_SLOT, quantity=quantity))
+    order = working[-1]
+    if not quantity:
+        decisions = []
+        cancel(decisions, order, "stop_not_needed")
+        for request in decisions:
+            state = cancel_spot_order(
+                state,
+                request["client_order_id"],
+                command_id=request["command_id"],
+                generation=request["generation"],
+            )
+    elif quantity != order.intent.quantity:
+        state = state.model_copy(deep=True)
+        sizes = {"quantity": quantity, "requested_quantity": quantity}
+        intent = order.intent.model_copy(update=sizes)
+        key = intent.client_order_id
+        state.orders[key] = order.model_copy(update={"intent": intent})
+        state.trace.append(
+            {"kind": "stop_resize", "client_order_id": key, "quantity": decimal_text(quantity)}
+        )
+    return state
+
+
 def common_safety(state, kind, payload, decisions):
     c = state.controller
     if (
-        kind == "price"
+        kind in {"price", "closed_bar"}
         and c.stop is not None
         and state.account.net_base
         and state.mark <= c.stop
         and c.phase != "stopped_holding"
     ):
         trigger_terminal(state, "stop_and_flatten", "stop")
-    if kind == "executions":
-        if any(
-            e.get("purpose") == "target" and Decimal(e.get("quantity", "0")) > 0
-            for e in payload["events"]
-        ):
+    if kind in {"executions", "reconciliation"}:
+        events = payload.get("events", ())
+        executed = [e for e in events if Decimal(e.get("quantity") or "0") > 0]
+        if any(e.get("purpose") == "target" for e in executed):
             trigger_terminal(state, "stop_and_flatten", "target")
+        stops = {key for key, o in state.orders.items() if is_stop(o.intent)}
+        if any(e["client_order_id"] in stops for e in executed):
+            trigger_terminal(state, "stop_and_flatten", "stop")
+        elif state.account.net_base and not c.terminal_action:
+            # Coins that the exchange refuses to protect are not kept.
+            if any(e["client_order_id"] in stops and e["status"] == "rejected" for e in events):
+                trigger_terminal(state, "stop_and_flatten", "stop_rejected")
     if kind == "price" and not c.terminal_action:
         for order in owned(state, "target"):
             if (
@@ -205,7 +258,12 @@ def common_safety(state, kind, payload, decisions):
 
 
 @exact
-def _target(state, decisions):
+def _refused(orders, kind):
+    """The exchange rejected the last order; the same one waits for the next closed candle."""
+    return bool(orders) and orders[-1].status == "rejected" and kind != "closed_bar"
+
+
+def _target(state, kind, decisions):
     c = state.controller
     if not state.account.net_base:
         return
@@ -237,7 +295,7 @@ def _target(state, decisions):
         remaining = order.intent.quantity - order.filled_quantity
         if order.intent.limit_price != c.desired_target or remaining != quantity:
             cancel(decisions, order, "target_replace")
-    if working:
+    if working or _refused(targets, kind):
         return
     submit(
         decisions, new_intent(state, "target", "basket", price=c.desired_target, quantity=quantity)
@@ -275,14 +333,10 @@ def _dca(state, kind, payload, decisions):
     bases = owned(state, "base")
     if bases and bases[0].filled_quantity:
         base = bases[0]
-        first = next(
-            e
-            for e in state.events.values()
-            if e.client_order_id == base.intent.client_order_id and e.quantity
-        )
         vwap = base.filled_quote / base.filled_quantity
         stop = ceil_step(
-            max(first.price, vwap) * (1 - p.stop_loss_pct / 100), state.instrument.price_tick
+            max(base.first_fill_price, vwap) * (1 - p.stop_loss_pct / 100),
+            state.instrument.price_tick,
         )
         if c.stop is None or stop > c.stop:
             c.stop = stop
@@ -321,7 +375,7 @@ def _dca(state, kind, payload, decisions):
                 submit(
                     decisions, new_intent(state, "addition", slot, price=price, quantity=quantity)
                 )
-        _target(state, decisions)
+        _target(state, kind, decisions)
     elif bases and bases[0].terminal_reconciled:
         trigger_terminal(state, "stop_and_flatten", "empty_base")
         terminal_decisions(state, decisions)
@@ -333,11 +387,7 @@ def _grid(state, kind, payload, decisions):
     p = SpotGridParams.model_validate(state.recipe.params)
     if c.phase == "idle" and kind == "closed_bar" and payload.get("start"):
         points = grid_points(p, state.instrument)
-        if not points[0] <= state.mark <= points[-1]:
-            raise ValueError("Grid activation must lie within its range")
         selected = [i for i, price in enumerate(points[:-1]) if price < state.mark]
-        if not selected:
-            raise ValueError("Grid activation has no strictly lower bids")
         quantity = floor_step(p.quantity_per_slot, state.instrument.quantity_step)
         required = sum(
             (
@@ -346,8 +396,20 @@ def _grid(state, kind, payload, decisions):
             ),
             ZERO,
         )
-        if required > free_quote(state):
-            raise ValueError("insufficient all-in Grid cash/fee budget")
+        refusal = (
+            "grid_outside_range"
+            if not points[0] <= state.mark <= points[-1]
+            else "grid_no_free_bid"
+            if not selected
+            else "grid_insufficient_cash"
+            if required > free_quote(state)
+            else None
+        )
+        c.refusal_reason = refusal
+        if refusal:
+            mark = decimal_text(state.mark)
+            decisions.append({"kind": "refusal", "reason": refusal, "mark": mark})
+            return
         c.cycle += 1
         c.phase = "active"
         c.stop = ceil_step(p.stop_price, state.instrument.price_tick)
@@ -368,19 +430,16 @@ def _grid(state, kind, payload, decisions):
         return
     if c.phase != "active":
         return
+    bought, sold = owned(state, "grid_buy"), owned(state, "grid_sell")
     for slot, details in c.slots.items():
-        buys = [o for o in owned(state, "grid_buy") if o.intent.slot_id == slot]
+        buys = [o for o in bought if o.intent.slot_id == slot]
         if not buys:
             continue
         buy = buys[-1]
         if not buy.terminal_reconciled:
             continue
-        sells = [
-            o
-            for o in owned(state, "grid_sell")
-            if o.intent.parent_order_id == buy.intent.client_order_id
-        ]
-        if any(not o.terminal_reconciled for o in sells):
+        sells = [o for o in sold if o.intent.parent_order_id == buy.intent.client_order_id]
+        if any(not o.terminal_reconciled for o in sells) or _refused(sells, kind):
             continue
         lot = state.account.lots.get(buy.intent.client_order_id)
         remaining = lot.quantity if lot else ZERO

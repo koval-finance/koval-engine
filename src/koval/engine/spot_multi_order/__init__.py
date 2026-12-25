@@ -12,6 +12,7 @@ from .account import (
 from .conformance import SpotConformanceResultV1, compare_spot_execution_reports, run_spot_fixture
 from .controllers import dca_decide, grid_decide
 from .execution import advance_spot
+from .journal import read_spot_journal
 from .models import (
     SpotAccountingViolation,
     SpotAccountStateV1,
@@ -31,10 +32,19 @@ from .models import (
     SpotReplaceIntentV1,
     SpotSessionStateV1,
     SpotTransitionV1,
+    SpotVenueBookV1,
+    SpotVenueStopV1,
     spot_content_hash,
 )
 from .paper import SpotPaperSessionV1
-from .state import create_spot_session, export_spot_state, restore_spot_state, spot_execution_report
+from .state import (
+    create_spot_session,
+    export_spot_state,
+    read_spot_state,
+    restore_spot_state,
+    spot_execution_report,
+)
+from .venue import SpotVenueBroker, SpotVenueSessionV1
 
 __all__ = [
     "SpotConformanceResultV1",
@@ -60,6 +70,10 @@ __all__ = [
     "SpotReconciliationV1",
     "SpotSessionStateV1",
     "SpotTransitionV1",
+    "SpotVenueBookV1",
+    "SpotVenueBroker",
+    "SpotVenueSessionV1",
+    "SpotVenueStopV1",
     "advance_spot",
     "apply_spot_event",
     "apply_spot_fee_valuation",
@@ -69,6 +83,8 @@ __all__ = [
     "export_spot_state",
     "grid_decide",
     "paper_reconciliation",
+    "read_spot_journal",
+    "read_spot_state",
     "reconcile_spot_state",
     "restore_spot_state",
     "spot_content_hash",

@@ -7,7 +7,7 @@ from koval.engine.spot_numbers import exact
 
 from .account import cancel_spot_order, paper_reconciliation, replace_spot_order, submit_spot_order
 from .execution import advance_spot
-from .models import SpotObservationV1
+from .models import VENUE_MODE, SpotObservationV1
 from .paper import SpotPaperSessionV1
 from .state import create_spot_session, export_spot_state, restore_spot_state, spot_execution_report
 
@@ -16,6 +16,89 @@ from .state import create_spot_session, export_spot_state, restore_spot_state, s
 class SpotConformanceResultV1:
     matches: bool
     differences: tuple[str, ...]
+
+
+def _without(row, *names):
+    return {key: value for key, value in row.items() if key not in names}
+
+
+def _decisions(report):
+    """What paper and an exchange must share: decisions, executions and money.
+
+    Acknowledgements, exchange identities and the protective stop exist only at an
+    exchange, where the stop closes a basket that paper closes with a market order.
+    """
+
+    def shared(row):
+        if row["kind"] == "refusal":
+            return row
+        if row["kind"] == "submit" and row["intent"]["purpose"] != "flatten":
+            return row
+        if row["kind"] != "execution" or Decimal(row["event"]["quantity"]) == 0:
+            return None
+        event = _without(
+            row["event"],
+            *("event_id", "trade_id", "exchange_order_id", "source_sequence", "timestamp_ms"),
+        )
+        if event["purpose"] == "flatten":
+            event = _without(event, "client_order_id", "generation")
+        return {"kind": "execution", "event": event}
+
+    protocol = ("exchange_order_id", "accepted_sequence", "cancel_command_id", "trade_ids")
+    # A covered target rests as well, and a book does not say why an order must leave.
+    same = {"covered": "accepted", "expired": "canceled"}
+    orders = {
+        key: {**_without(row, *protocol), "status": same.get(row["status"], row["status"])}
+        for key, row in report["orders"].items()
+        if row["intent"]["purpose"] != "flatten"
+    }
+    return {
+        **report,
+        "binding": _without(report["binding"], "mode"),
+        "basket": _without(
+            report["basket"], "last_close_observation", "close_generation", "terminal_command_id"
+        ),
+        "orders": orders,
+        "order_sequence": list(orders),
+        "lots": {k: _without(row, "creation_sequence") for k, row in report["lots"].items()},
+        "trace": [row for row in map(shared, report["trace"]) if row],
+        "history": _without(report["history"], "orders", "trace_rows", "dropped"),
+    }
+
+
+def _comparable(expected, actual):
+    """Reduce a paper and an exchange report to what they share."""
+    pair = [expected, actual]
+    if not all(isinstance(r, dict) and {"binding", "history", "trace"} <= set(r) for r in pair):
+        return pair
+    modes = [r["binding"].get("mode") for r in pair]
+    if modes.count(VENUE_MODE) != 1:
+        return _aligned(expected, actual)
+    return [_decisions(report) for report in pair]
+
+
+def _aligned(expected, actual):
+    """Limit a complete report to what a bounded one still holds; totals stay compared."""
+    pair = [expected, actual]
+    if expected["history"]["complete"] == actual["history"]["complete"]:
+        return pair
+    whole = 0 if expected["history"]["complete"] else 1
+    part = pair[1 - whole]
+    first_bar = part["history"]["first_bar"]
+    shortened = dict(pair[whole])
+    for name, gone in part["history"]["dropped"].items():
+        shortened[name] = shortened[name][gone:]
+    for name in ("orders", "lots"):
+        shortened[name] = {
+            key: row
+            for key, row in shortened[name].items()
+            if key in part[name] or row["closed_bar"] is None or row["closed_bar"] >= first_bar
+        }
+    pair[whole] = shortened
+    scope = {"complete", "first_bar", "dropped"}
+    return [
+        {**r, "history": {k: v for k, v in r["history"].items() if k not in scope}} for r in pair
+    ]
 
 
 @exact
@@ -101,7 +184,7 @@ def compare_spot_execution_reports(expected, actual, *, absolute_tolerance="0.00
         elif type(left) is not type(right) or left != right:
             differences.append(f"{path}: {left!r} != {right!r}")
 
-    compare(expected, actual, "report")
+    compare(*_comparable(expected, actual), "report")
     return SpotConformanceResultV1(not differences, tuple(differences))
 
 
