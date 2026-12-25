@@ -8,7 +8,7 @@ An open-source Python engine for trading strategies. You describe a strategy as 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/koval-finance/koval-engine/blob/main/LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/koval-finance/koval-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/koval-finance/koval-engine)
 
-The package contains no transport that can reach a production trading endpoint.
+The package itself cannot place real-money orders. Its built-in brokers are a simulator and the Binance Futures testnet.
 
 ## Status
 
