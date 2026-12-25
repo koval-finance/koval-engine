@@ -45,14 +45,16 @@ class SpotFill(BrokerFill):
 
 @dataclass(frozen=True)
 class SpotProtection:
+    """One linked stop/target list, or a single stop without the three optional fields."""
+
     session_id: str
     symbol: str
-    order_list_id: str
+    order_list_id: str | None
     stop_client_order_id: str
-    target_client_order_id: str
+    target_client_order_id: str | None
     quantity: str
     stop_price: str
-    target_price: str
+    target_price: str | None
     dust_quantity: str = "0"
     dust_reason: str = ""
     quantity_step: str = "0"
@@ -192,6 +194,16 @@ class SpotBroker(Protocol):
     def submit_exit(self, intent: BrokerOrderIntent) -> BrokerOrderAck: ...
 
 
+class TrailingSpotBroker(SpotBroker, Protocol):
+    """Required in addition when the graph moves its stop."""
+
+    def replace_spot_protection(
+        self, intent: ProtectiveOrderIntent, previous: SpotProtection
+    ) -> SpotProtection | None:
+        """Cancel ``previous`` and place ``intent``; None means nothing was placed."""
+        ...
+
+
 def validate_spot_selection(broker, config, graph: dict, *, archive_enabled: bool) -> None:
     """Admission is local and side-effect free; reconciliation is a separate gate."""
     from koval.strategy.graph.compat import compile_legacy, is_legacy_graph
@@ -250,7 +262,9 @@ def validate_spot_selection(broker, config, graph: dict, *, archive_enabled: boo
             raise ValueError(f"missing Spot broker method: {method}")
     if not archive_enabled:
         raise ValueError(f"{label} requires a durable on_record callback")
-    error = f"{label} supports only long-only 1x market entry with fixed linked stop/target"
+    error = f"{label} supports only long-only 1x market entry with " + (
+        "fixed linked stop/target" if production else "one stop and an optional target"
+    )
     if config.higher_timeframe is not None or config.requires_higher_timeframe:
         raise ValueError(error)
     if any(b["type"].startswith("dynamic_exit.") for b in graph["blocks"]):
@@ -283,14 +297,19 @@ def validate_spot_selection(broker, config, graph: dict, *, archive_enabled: boo
         if params.get("allow_short", True) or not params.get("allow_long", True):
             raise ValueError(error)
     params = constructors[0].get("params", {})
+    trailing = params.get("trail_pct") is not None
+    others = [b["type"] for b in typed["blocks"] if b["type"].startswith("exec.")]
+    others.remove("exec.order_constructor")
     if (
         params.get("leverage", 1) != 1
         or params.get("entry_type", "market") != "market"
-        or params.get("trail_pct") is not None
-        or params.get("take_profit_mode", "bracket") != "bracket"
-        or any(b["type"].startswith("exec.") and b not in constructors for b in typed["blocks"])
+        or (production and trailing)
+        or (production and params.get("take_profit_mode", "bracket") != "bracket")
+        or others not in ([], [] if production else ["exec.position_exit"])
     ):
         raise ValueError(error)
+    if trailing and not callable(getattr(broker, "replace_spot_protection", None)):
+        raise ValueError("missing Spot broker method: replace_spot_protection")
 
 
 def spot_execution_capabilities() -> dict:
@@ -308,6 +327,7 @@ def spot_execution_capabilities() -> dict:
             "spot_account",
             "spot_state",
             "restore_spot",
+            "resume_spot",
             "reconcile_spot",
             "close_spot",
             "halt_spot_entries",
@@ -319,18 +339,21 @@ def spot_execution_capabilities() -> dict:
         "graph_constraints": [
             "one market BUY",
             "cash long-only 1x",
-            "one fixed linked SELL bracket",
+            "production: one fixed linked SELL bracket",
+            "Testnet: one SELL stop that may trail, an optional linked target, one signal exit",
             "one symbol and primary timeframe",
         ],
         "fees": {"base_quote": "exact Decimal", "third_asset": "raw, unvalued; entries halted"},
         "restore": "verified complete archive and host head; always entry-inhibited",
+        "resume": "Testnet only: the strategy continues after an exact journal replay",
         "unsupported": [
             "production transport",
             "factory production",
             "credentials",
-            "trailing",
+            "production trailing",
+            "production disabled take profit",
             "HTF",
-            "position exits",
+            "production position exits",
             "production numeric/state nodes",
             "production scoring chain",
             "recipes",

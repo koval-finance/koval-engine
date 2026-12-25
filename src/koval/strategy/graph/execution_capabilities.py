@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+OPTIONAL_TAKE_PROFIT_CAPABILITY = "optional_take_profit_v1"
+POSITION_EXIT_CAPABILITY = "position_exit_v1"
+
 
 def graph_execution_capabilities(graph: dict) -> frozenset[str]:
     """Derive requirements without evaluating nodes or rewriting saved graphs."""
@@ -29,10 +32,10 @@ def graph_execution_capabilities(graph: dict) -> frozenset[str]:
                 }
             )
         if block.get("type") == "exec.position_exit":
-            required.add("position_exit_v1")
+            required.add(POSITION_EXIT_CAPABILITY)
         if (
             block.get("type") == "exec.order_constructor"
             and (block.get("params") or {}).get("take_profit_mode") == "disabled"
         ):
-            required.add("optional_take_profit_v1")
+            required.add(OPTIONAL_TAKE_PROFIT_CAPABILITY)
     return frozenset(required)

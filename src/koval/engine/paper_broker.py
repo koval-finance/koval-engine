@@ -100,7 +100,8 @@ _STOP_ORDER_TYPES = frozenset({"stop", "stop_market"})
 
 @dataclass(frozen=True)
 class Fill:
-    kind: str  # "entry" | "stop_loss" | "take_profit" | "manual_close" | "liquidation"
+    # "entry" | "stop_loss" | "take_profit" | "signal" | "manual_close" | "liquidation"
+    kind: str
     side: str  # position side: "buy" | "sell"
     price: float
     quantity: float
@@ -137,13 +138,13 @@ class BrokerPosition:
     entry_price: float
     quantity: float
     stop_price: float
-    target_price: float
+    target_price: float | None
     entry_timestamp_ms: int
     session_id: str = ""
     entry_client_order_id: str = ""
     symbol: str = ""
     stop_client_order_id: str = ""
-    target_client_order_id: str = ""
+    target_client_order_id: str | None = ""
     entry_commission: float = 0.0
     margin: float = 0.0
     protection_active_timestamp_ms: int | None = None
@@ -162,7 +163,7 @@ class _PendingOrder:
     side: str
     entry_price: float
     stop_price: float
-    target_price: float
+    target_price: float | None
     quantity: float
     order_type: str
     session_id: str = ""
@@ -172,6 +173,15 @@ class _PendingOrder:
     requested_quantity: float = 0.0
     cumulative_quantity: float = 0.0
     timeline: ExecutionTimeline | None = None
+
+
+@dataclass(frozen=True)
+class _PendingExit:
+    """One market sale of the whole position, waiting for its first eligible open."""
+
+    session_id: str
+    client_order_id: str
+    eligible_timestamp_ms: int
 
 
 class PaperBroker:
@@ -200,6 +210,7 @@ class PaperBroker:
         self._ledger = AccountLedger(balance)
         self._position: BrokerPosition | None = None
         self._pending: _PendingOrder | None = None
+        self._pending_exit: _PendingExit | None = None
         self._last_close = 0.0
         self._last_timestamp_ms = 0
         self._fill_events: list[BrokerFill] = []
@@ -435,6 +446,10 @@ class PaperBroker:
 
     @property
     def pending(self) -> bool:
+        return self._pending is not None or self._pending_exit is not None
+
+    @property
+    def pending_entry(self) -> bool:
         return self._pending is not None
 
     @property
@@ -559,7 +574,7 @@ class PaperBroker:
         side: str,
         entry_price: float,
         stop_price: float,
-        target_price: float,
+        target_price: float | None,
         quantity: float,
         order_type: str,
         session_id: str = "",
@@ -570,7 +585,7 @@ class PaperBroker:
     ) -> None:
         entry_price = float(entry_price)
         stop_price = float(stop_price)
-        target_price = float(target_price)
+        target_price = None if target_price is None else float(target_price)
         quantity = float(quantity)
         self._validate_fee_currency(symbol)
         if symbol and self._evidence_symbols:
@@ -585,14 +600,19 @@ class PaperBroker:
             )
         if order_type not in _MARKET_ORDER_TYPES | _LIMIT_ORDER_TYPES | _STOP_ORDER_TYPES:
             raise ValueError("invalid paper order: unsupported order type")
-        values = (entry_price, stop_price, target_price, quantity)
+        values = (
+            entry_price,
+            stop_price,
+            quantity,
+            *(() if target_price is None else (target_price,)),
+        )
         if any(not math.isfinite(value) or value <= 0 for value in values):
             raise ValueError("invalid paper order: prices and quantity must be positive and finite")
-        if side == "buy" and not stop_price < entry_price < target_price:
+        if side == "buy" and not _inside_protection(side, stop_price, entry_price, target_price):
             raise ValueError(
                 "invalid paper order: long protection must satisfy stop < entry < target"
             )
-        if side == "sell" and not target_price < entry_price < stop_price:
+        if side == "sell" and not _inside_protection(side, stop_price, entry_price, target_price):
             raise ValueError(
                 "invalid paper order: short protection must satisfy target < entry < stop"
             )
@@ -633,7 +653,7 @@ class PaperBroker:
                 side=intent.side,
                 entry_price=float(intent.price or 0.0),
                 stop_price=float(intent.stop_price or 0.0),
-                target_price=float(intent.target_price or 0.0),
+                target_price=None if intent.target_price is None else float(intent.target_price),
                 quantity=float(intent.quantity),
                 order_type=intent.order_type,
                 session_id=intent.session_id,
@@ -653,6 +673,34 @@ class PaperBroker:
                 target=self.target,
                 metadata={"paper": True, "reason": exc.reason, "detail": str(exc)},
             )
+        return BrokerOrderAck(
+            session_id=intent.session_id,
+            client_order_id=intent.client_order_id,
+            exchange_order_id=None,
+            status="accepted",
+            target=self.target,
+            metadata={"paper": True},
+        )
+
+    def submit_exit(self, intent: BrokerOrderIntent) -> BrokerOrderAck:
+        """Queue one market sale of the open position for the next eligible open.
+
+        Protection keeps working until the sale fills, and a later partial fill
+        resizes the position it covers.
+        """
+        if self._position is None or self._pending_exit is not None:
+            raise ValueError("invalid paper exit: it requires one position and no waiting exit")
+        decided = int(intent.metadata["decision_timestamp_ms"])
+        proxy = self._execution_proxy
+        self._pending_exit = _PendingExit(
+            session_id=intent.session_id,
+            client_order_id=intent.client_order_id,
+            eligible_timestamp_ms=(
+                decided
+                if proxy is None
+                else execution_timeline(decided, proxy.latency).fill_eligible_timestamp_ms
+            ),
+        )
         return BrokerOrderAck(
             session_id=intent.session_id,
             client_order_id=intent.client_order_id,
@@ -834,12 +882,16 @@ class PaperBroker:
             raise ValueError("no active protection to modify")
         stop = p.stop_price if stop_price is None else float(stop_price)
         target = p.target_price if target_price is None else float(target_price)
+        if p.target_price is None and target is not None:
+            raise ValueError("a position without a target cannot receive one")
         if self._instrument_specs:
             spec = select_instrument_spec(
                 self._instrument_specs, timestamp_ms=self._last_timestamp_ms
             )
             stop, target = (
-                float(
+                None
+                if price is None
+                else float(
                     normalize_order(
                         spec,
                         side="sell" if p.side == "buy" else "buy",
@@ -872,7 +924,7 @@ class PaperBroker:
             self._position = replace(
                 self._position,
                 stop_price=float(intent.stop_price),
-                target_price=float(intent.target_price),
+                target_price=None if intent.target_price is None else float(intent.target_price),
                 session_id=intent.session_id,
                 entry_client_order_id=intent.entry_client_order_id,
                 symbol=intent.symbol,
@@ -883,20 +935,14 @@ class PaperBroker:
         return [
             BrokerOrderAck(
                 session_id=intent.session_id,
-                client_order_id=intent.stop_client_order_id,
+                client_order_id=client_order_id,
                 exchange_order_id=None,
                 status="accepted",
                 target=self.target,
                 metadata={"paper": True, "reduce_only": intent.reduce_only},
-            ),
-            BrokerOrderAck(
-                session_id=intent.session_id,
-                client_order_id=intent.target_client_order_id,
-                exchange_order_id=None,
-                status="accepted",
-                target=self.target,
-                metadata={"paper": True, "reduce_only": intent.reduce_only},
-            ),
+            )
+            for client_order_id in (intent.stop_client_order_id, intent.target_client_order_id)
+            if client_order_id is not None
         ]
 
     def _validate_protection_intent(self, intent: ProtectiveOrderIntent) -> BrokerPosition:
@@ -909,14 +955,15 @@ class PaperBroker:
             raise ValueError("invalid protective order: side does not match the position")
         if not intent.reduce_only:
             raise ValueError("invalid protective order: reduce_only must be true")
-        identifiers = (
-            intent.session_id,
+        if (intent.target_client_order_id is None) is not (intent.target_price is None):
+            raise ValueError("invalid protective order: target identifier and price must agree")
+        orders = [
             intent.entry_client_order_id,
             intent.stop_client_order_id,
-            intent.target_client_order_id,
-            intent.symbol,
-        )
-        if any(not value for value in identifiers) or len(set(identifiers[1:4])) != 3:
+            *(() if intent.target_price is None else (intent.target_client_order_id,)),
+        ]
+        identifiers = (intent.session_id, *orders, intent.symbol)
+        if any(not value for value in identifiers) or len(set(orders)) != len(orders):
             raise ValueError(
                 "invalid protective order: identifiers and symbol are required and unique"
             )
@@ -932,24 +979,29 @@ class PaperBroker:
         try:
             quantity = float(intent.quantity)
             stop_price = float(intent.stop_price)
-            target_price = float(intent.target_price)
+            target_price = None if intent.target_price is None else float(intent.target_price)
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 "invalid protective order: prices and quantity must be numeric"
             ) from exc
         if any(
-            not math.isfinite(value) or value <= 0 for value in (quantity, stop_price, target_price)
+            value is not None and (not math.isfinite(value) or value <= 0)
+            for value in (quantity, stop_price, target_price)
         ):
             raise ValueError(
                 "invalid protective order: prices and quantity must be positive and finite"
             )
         if quantity != reference.quantity:
             raise ValueError("invalid protective order: quantity does not match the position")
+        if (target_price is None) is not (reference.target_price is None):
+            raise ValueError("invalid protective order: target does not match the position")
         if stop_price == reference.stop_price and target_price == reference.target_price:
             # These validated legs already participated in paper matching. A gap
             # or partial exit must not reinterpret them as a new bracket.
             return reference
-        if reference.stop_client_order_id and reference.target_client_order_id:
+        if reference.stop_client_order_id and (
+            reference.target_client_order_id or reference.target_price is None
+        ):
             # Resizing an already-protected partial position must preserve a
             # profit-locking stop even when it lies beyond the average entry.
             validate_protection_update(
@@ -962,14 +1014,14 @@ class PaperBroker:
         if intent.side == "buy":
             if stop_price < reference.stop_price:
                 raise ValueError("invalid protective order: stop must not increase position risk")
-            if not stop_price < reference.entry_price < target_price:
+            if not _inside_protection("buy", stop_price, reference.entry_price, target_price):
                 raise ValueError(
                     "invalid protective order: long protection must satisfy stop < entry < target"
                 )
         else:
             if stop_price > reference.stop_price:
                 raise ValueError("invalid protective order: stop must not increase position risk")
-            if not target_price < reference.entry_price < stop_price:
+            if not _inside_protection("sell", stop_price, reference.entry_price, target_price):
                 raise ValueError(
                     "invalid protective order: short protection must satisfy target < entry < stop"
                 )
@@ -1146,12 +1198,12 @@ class PaperBroker:
         if order.side == "buy":
             if fill.price <= order.stop_price:
                 return "stop_loss"
-            if fill.price >= order.target_price:
+            if order.target_price is not None and fill.price >= order.target_price:
                 return "take_profit"
         else:
             if fill.price >= order.stop_price:
                 return "stop_loss"
-            if fill.price <= order.target_price:
+            if order.target_price is not None and fill.price <= order.target_price:
                 return "take_profit"
         return None
 
@@ -1269,19 +1321,23 @@ class PaperBroker:
             price=Decimal(str(order.stop_price)),
             reference_price=Decimal(str(reference_price)),
         )
-        target = normalize_order(
-            spec,
-            side=closing_side,
-            order_type="stop",
-            quantity=entry.quantity,
-            price=Decimal(str(order.target_price)),
-            reference_price=Decimal(str(reference_price)),
+        target = (
+            None
+            if order.target_price is None
+            else normalize_order(
+                spec,
+                side=closing_side,
+                order_type="stop",
+                quantity=entry.quantity,
+                price=Decimal(str(order.target_price)),
+                reference_price=Decimal(str(reference_price)),
+            )
         )
         return replace(
             order,
             entry_price=float(entry.price),
             stop_price=float(stop.price),
-            target_price=float(target.price),
+            target_price=None if target is None else float(target.price),
             quantity=float(entry.quantity),
         )
 
@@ -1384,37 +1440,40 @@ class PaperBroker:
         p = self._position
         if p is None:
             return None
-        if (
-            p.protection_active_timestamp_ms is not None
-            and int(ts_ms) < p.protection_active_timestamp_ms
-        ):
-            return None
+        protected = (
+            p.protection_active_timestamp_ms is None
+            or int(ts_ms) >= p.protection_active_timestamp_ms
+        )
         is_long = p.side == "buy"
-        if allow_open_gap and (
-            (is_long and open <= p.stop_price) or (not is_long and open >= p.stop_price)
-        ):
-            return self._close(
-                p,
-                reference=float(open),
-                kind="stop_loss",
-                ts_ms=ts_ms,
-                liquidity=liquidity,
-                volume=volume,
-            )
-        if allow_open_gap and (
-            (is_long and open >= p.target_price) or (not is_long and open <= p.target_price)
-        ):
-            # Already-working protection sees the open before any intrabar touch.
-            return self._close(
-                p,
-                reference=float(open),
-                kind="take_profit",
-                ts_ms=ts_ms,
-                liquidity=liquidity,
-                volume=volume,
-            )
+        target = p.target_price
+        if allow_open_gap:
+            # Already-working protection sees the open before a waiting sale, and
+            # both see it before any intrabar touch.
+            kind = None
+            if protected and (open <= p.stop_price if is_long else open >= p.stop_price):
+                kind = "stop_loss"
+            elif (
+                protected and target is not None and (open >= target if is_long else open <= target)
+            ):
+                kind = "take_profit"
+            elif (
+                self._pending_exit is not None
+                and int(ts_ms) >= self._pending_exit.eligible_timestamp_ms
+            ):
+                kind = "signal"
+            if kind is not None:
+                return self._close(
+                    p,
+                    reference=float(open),
+                    kind=kind,
+                    ts_ms=ts_ms,
+                    liquidity=liquidity,
+                    volume=volume,
+                )
+        if not protected:
+            return None
         hit_sl = low <= p.stop_price if is_long else high >= p.stop_price
-        hit_tp = high >= p.target_price if is_long else low <= p.target_price
+        hit_tp = target is not None and (high >= target if is_long else low <= target)
         if hit_sl and hit_tp and self._profile.ambiguity_policy is not None:
             self._ambiguities.append(
                 {
@@ -1435,7 +1494,7 @@ class PaperBroker:
         if hit_tp:
             return self._close(
                 p,
-                reference=p.target_price,
+                reference=target,
                 kind="take_profit",
                 ts_ms=ts_ms,
                 liquidity=liquidity,
@@ -1526,6 +1585,7 @@ class PaperBroker:
         order_id = {
             "stop_loss": p.stop_client_order_id or f"{p.entry_client_order_id}-stop",
             "take_profit": p.target_client_order_id or f"{p.entry_client_order_id}-target",
+            "signal": self._pending_exit.client_order_id if self._pending_exit else "",
             "manual_close": f"paper-flatten-{p.session_id}",
         }[kind]
         quantity = p.quantity if liquidity is None else min(p.quantity, float(liquidity.remaining))
@@ -1604,6 +1664,7 @@ class PaperBroker:
             )
         else:
             self._position = None
+            self._pending_exit = None
             self._entry_bar_ts = None
             self._exit_cumulative_quantity = 0.0
         # process_bar owns the closing mark; an exit price values only its fill.
@@ -1647,7 +1708,7 @@ class PaperBroker:
     ) -> Fill | BrokerOrderAck | None:
         if len(args) == 2 and ts_ms is None and price is None:
             session_id = str(args[1])
-            self._pending = None
+            self._pending = self._pending_exit = None
             if self._position is None:
                 return None
             client_order_id = f"paper-flatten-{session_id}"
@@ -1667,7 +1728,7 @@ class PaperBroker:
             )
         if ts_ms is None or price is None:
             raise TypeError("paper flatten requires either (symbol, session_id) or ts_ms/price")
-        self._pending = None
+        self._pending = self._pending_exit = None
         if self._position is None:
             return None
         return self._close(self._position, reference=float(price), kind="manual_close", ts_ms=ts_ms)
@@ -1696,6 +1757,18 @@ class PaperBroker:
                         "cumulative_quantity": str(pending.cumulative_quantity),
                         "requested_quantity": str(pending.requested_quantity),
                     },
+                )
+            )
+        waiting = self._pending_exit
+        if waiting is not None and waiting.session_id == session_id:
+            open_orders.append(
+                BrokerOrderAck(
+                    session_id=session_id,
+                    client_order_id=waiting.client_order_id,
+                    exchange_order_id=None,
+                    status="accepted",
+                    target=self.target,
+                    metadata={"paper": True, "remaining_quantity": str(self._position.quantity)},
                 )
             )
         positions: list[BrokerPositionSnapshot] = []
@@ -1730,8 +1803,8 @@ class PaperBroker:
         )
 
     def cancel_all(self, symbol: str, session_id: str) -> list[BrokerOrderAck]:
-        had_pending = self._pending is not None
-        self._pending = None
+        had_pending = self.pending
+        self._pending = self._pending_exit = None
         return [
             BrokerOrderAck(
                 session_id=session_id,
@@ -1747,13 +1820,16 @@ class PaperBroker:
         role = {
             "stop_loss": "stop",
             "take_profit": "target",
+            "signal": "flatten",
             "manual_close": "flatten",
             "liquidation": "flatten",
         }[fill.kind]
         client_order_id = {
             "stop": position.stop_client_order_id,
             "target": position.target_client_order_id,
-            "flatten": f"paper-flatten-{position.session_id}",
+            "flatten": (
+                fill.order_id if fill.kind == "signal" else f"paper-flatten-{position.session_id}"
+            ),
         }[role]
         if role in {"stop", "target"} and not client_order_id:
             if position.session_id and position.entry_client_order_id:
@@ -1848,6 +1924,13 @@ class PaperBroker:
         )
 
         self._journaled_ledger_sequence = len(self.ledger.entries)
+
+
+def _inside_protection(side: str, stop: float, price: float, target: float | None) -> bool:
+    """Whether ``price`` lies strictly between the stop and an optional target."""
+    if side == "buy":
+        return stop < price and (target is None or price < target)
+    return price < stop and (target is None or target < price)
 
 
 def _optional_positive_float(value: object) -> float | None:

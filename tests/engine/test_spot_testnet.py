@@ -285,7 +285,6 @@ def test_spot_factory_still_rejects_without_credentials_access():
         "trailing",
         "native_trailing",
         "native_leverage",
-        "disabled_tp",
         "higher_timeframe",
     ],
 )
@@ -299,16 +298,11 @@ def test_unsupported_capabilities_fail_before_records_or_broker_operations(kind)
     elif kind == "trailing":
         graph["blocks"].insert(3, {"id": "trail", "type": "dynamic_exit.trailing", "params": {}})
         graph["connections"][-1:] = [{"from": "ex", "to": "trail"}, {"from": "trail", "to": "rsk"}]
-    elif kind in {"native_trailing", "native_leverage", "disabled_tp"}:
+    elif kind in {"native_trailing", "native_leverage"}:
         graph = compile_legacy(graph)
         params = next(b["params"] for b in graph["blocks"] if b["type"] == "exec.order_constructor")
-        params.update(
-            {"trail_pct": 1}
-            if kind == "native_trailing"
-            else {"leverage": 2}
-            if kind == "native_leverage"
-            else {"take_profit_mode": "disabled"}
-        )
+        # This broker cannot replace protection, so it cannot run a trailing stop.
+        params.update({"trail_pct": 1} if kind == "native_trailing" else {"leverage": 2})
     else:
         kwargs["higher_timeframe"] = "4h"
     records = []

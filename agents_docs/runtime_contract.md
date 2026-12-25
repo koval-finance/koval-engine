@@ -12,7 +12,7 @@ adapter fixtures are documented in [bounded Spot execution](spot_multi_order.md)
 Legacy execution defaults and injected Spot Testnet v1 remain unchanged/refused
 for these recipes. Engine protocol version remains 2.
 
-This source tree targets package release `0.12.11`. `ENGINE_PROTOCOL_VERSION` is `2`;
+This source tree targets package release `0.12.12`. `ENGINE_PROTOCOL_VERSION` is `2`;
 protocol `1` remains accepted only without an explicit `runtime_contract`.
 The fill/runtime identifier remains `koval_runtime_v2`; input identity remains
 `koval_run_identity_v1`. These names do not certify venue realism.
@@ -57,8 +57,20 @@ accepting a run. GraphStrategy exposes the same requirements with
 assign identity. The request's `decision_context` preserves exit evidence
 independently of entry. See [graph contracts](graph_contracts.md) for ports.
 
-MIT LiveEngine refuses both features before broker access, feed iteration or
-session/journal effects. Paper and sandbox execution remain bracket-only.
+MIT LiveEngine runs both features on the built-in paper broker, for Binance Spot with
+`paper_ohlcv_realistic_v2` and leverage 1, and on an injected
+[Spot Testnet broker](spot_testnet_contract.md#position-management). Every other broker
+refuses them before broker access, feed iteration or session/journal effects.
+
+Paper follows the historical timing. A closed candle with a request writes
+`position_exit_intent` (`intent_id` `position-exit-<n>`, `decision_id`, `position_id`,
+`status`) and cancels the rest of a working entry. The sale waits for the next open. There
+a stop or target that the open already crossed comes first, then the sale; protection
+stays active until then. The fill has the role `flatten` and `metadata["kind"]`
+`signal`, and the trade has the reason `signal`. `position_exit_result` names what ended
+the position: `signal`, `stop_loss`, `take_profit` or `end_of_data`. No entry is decided on
+the candle that ends an exit. A position without a target has only its stop.
+
 Historical plugins own next-eligible-open execution after the closed-bar
 decision, identity/deduplication checks, actual remainder sizing and shared
 fill/protection accounting. Graph support alone provides no fills,

@@ -66,14 +66,17 @@ select explicitly. Transport boundaries and the engine protocol are unchanged.
 Version 0.12.10 runs historical numeric, condition and level graphs on the built-in
 paper broker, for Binance Spot with `paper_ohlcv_realistic_v2` and the default
 1000-candle window. `LiveEngine.paper_capabilities()` reports what paper executes.
-Sandbox and production brokers still refuse these graphs, and paper still
-refuses `exec.position_exit` and disabled take-profit. The condition and level
+Sandbox and production brokers still refuse these graphs. The condition and level
 capability reports now list `paper`; hosts that compare them exactly must update.
 Version 0.12.11 runs the same graphs and the scoring chain on an explicitly injected
 Spot Testnet broker, still with one market BUY and one fixed linked stop/target.
 `LiveEngine.spot_testnet_capabilities()` reports it, and both capability reports list
 `binance_spot_testnet`. This is tested with a scripted broker, not against a venue, and
 Testnet candles are not real market candles.
+Version 0.12.12 adds position management to paper and to an injected Spot Testnet broker:
+`trail_pct`, `exec.position_exit` and a disabled take-profit, in every combination.
+`LiveEngine.resume_spot` continues a Testnet strategy after a restart. Production still
+refuses all three.
 See the [runtime and plugin migration contract](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/runtime_contract.md)
 and the [execution realism review](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/realism_review.md).
 
@@ -103,12 +106,13 @@ koval backtest koval-examples/graphs/ema_cross_trend.json --data koval-examples/
 
 The same run through the Python API is in [`examples/run_backtest.py`](https://github.com/koval-finance/koval-engine/blob/main/examples/run_backtest.py).
 
-## Historical position exits and optional targets
+## Position exits and optional targets
 
-The 0.12.4 API provides historical-only position management. A compatible
-backtest plugin must implement and advertise `position_exit_v1` and/or
-`optional_take_profit_v1`. MIT LiveEngine rejects graphs requiring either
-feature before opening execution resources; paper/sandbox support is not enabled.
+A compatible backtest plugin must implement and advertise `position_exit_v1` and/or
+`optional_take_profit_v1`. MIT LiveEngine runs both on the built-in paper broker, for
+Binance Spot with `paper_ohlcv_realistic_v2` and leverage 1, and on an explicitly
+injected Spot Testnet broker. Every other broker is refused before opening execution
+resources.
 
 This minimal exit branch uses the existing strict bearish EMA policy:
 
@@ -345,8 +349,7 @@ built-in paper broker for Binance Spot with `paper_ohlcv_realistic_v2`, using
 candle-close availability; receive time is evidence kept by the host. An injected Spot
 Testnet broker runs them in the same scope without a cost profile; sandbox and
 production brokers still refuse them. `LiveEngine.paper_capabilities()` and
-`LiveEngine.spot_testnet_capabilities()` report what each executes;
-`exec.position_exit` and disabled take-profit are not included.
+`LiveEngine.spot_testnet_capabilities()` report what each executes.
 See [numeric contracts](https://github.com/koval-finance/koval-engine/blob/main/agents_docs/numeric_values.md) for readiness, exact APIs,
 ideal-close timing, history budgets and execution limitations.
 

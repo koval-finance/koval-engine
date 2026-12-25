@@ -169,7 +169,7 @@ def _register() -> None:
             "exec.position_exit",
             Domain.EXECUTION,
             "Close Position",
-            "PolicyDecision -> full market close of the identified current long (historical only).",
+            "PolicyDecision -> full market close of the identified current long.",
             PositionExitParams,
             {"condition": PortSpec("condition", (PolicyDecision,))},
             {"exit": PortSpec("exit", (PositionExitRequest,), terminal=True)},

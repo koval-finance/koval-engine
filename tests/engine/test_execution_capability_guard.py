@@ -39,7 +39,9 @@ def test_unsupported_graph_is_rejected_before_any_host_side_effect(
             raise AssertionError("unsupported graph must not open feed")
 
     monkeypatch.setattr(live_engine, "PaperBroker", broker_factory)
-    with pytest.raises(ValueError, match=capability):
+    # Built-in paper runs both features, but only where the backtest defines them.
+    reason = capability if provided_broker else "position management requires exchange binance"
+    with pytest.raises(ValueError, match=reason):
         engine = LiveEngine(
             graph,
             LiveEngineConfig("ETHUSDT", "1h", 10000, market="spot"),
@@ -65,10 +67,17 @@ def test_legacy_entry_graph_still_runs_on_live_host(mode):
     assert events
 
 
-def test_live_setup_rejects_disabled_tp_even_if_a_custom_strategy_omits_capabilities():
-    setup = TradeSetup("long", 100, 98, size=1, take_profit_mode="disabled")
-    with pytest.raises(ValueError, match="optional_take_profit_v1"):
-        _validate_live_setup(setup, expected_direction="long")
+def test_live_setup_without_take_profit_still_needs_a_valid_stop():
+    _validate_live_setup(
+        TradeSetup("long", 100, 98, size=1, take_profit_mode="disabled"), expected_direction="long"
+    )
+    with pytest.raises(ValueError, match="stop < entry"):
+        _validate_live_setup(
+            TradeSetup("long", 100, 101, size=1, take_profit_mode="disabled"),
+            expected_direction="long",
+        )
+    with pytest.raises(ValueError, match="invalid live trade setup"):
+        _validate_live_setup(TradeSetup("long", 100, 98, size=1), expected_direction="long")
 
 
 @pytest.mark.parametrize(

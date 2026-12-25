@@ -62,12 +62,13 @@ class ProtectiveOrderIntent:
     session_id: str
     entry_client_order_id: str
     stop_client_order_id: str
-    target_client_order_id: str
+    # None together with target_price: the position has a stop and no target.
+    target_client_order_id: str | None
     symbol: str
     side: OrderSide
     quantity: str
     stop_price: str
-    target_price: str
+    target_price: str | None
     target: str
     reduce_only: bool = True
     metadata: dict[str, object] = field(default_factory=dict)

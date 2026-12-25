@@ -162,9 +162,9 @@ metadata stays empty, so graphs saved before 0.12.4 keep their serialized form.
 `exit.trailing_stop` and `exit.breakeven` blocks stay on the GraphStrategy seam
 through `extract_dynamic_exit`; there is no `exec.dynamic_stop` node, no
 activation threshold. Take-profit remains a bracket by default; explicit
-historical disabling is described below.
+disabling is described below.
 
-## Historical position management
+## Position management
 
 `exec.position_exit` (`Close Position`) is an EXECUTION terminal with empty,
 strict params. Its required input `condition: PolicyDecision` accepts one
@@ -237,15 +237,16 @@ same set without stepping nodes or changing saved input. MIT
 and advertise only implemented features. Protocol versions are unchanged;
 entry execution does not imply either capability.
 
-MIT `LiveEngine` implements neither feature. It rejects unsupported required
-capabilities immediately after assembly, before broker construction/access, feed
-iteration, session callbacks or journal records. `LiveEngine.paper_capabilities()`
-lists what the built-in paper broker executes, and
-`LiveEngine.spot_testnet_capabilities()` what an injected Spot Testnet v1 broker
-executes. Injecting any other broker does not opt it in.
-Setup validation also rejects disabled TP from a custom strategy. Existing
-bracket graphs remain supported. This is a historical intent contract, not
-live/paper or exchange-sandbox enablement.
+MIT `LiveEngine` implements both features on the built-in paper broker and on an
+injected Spot Testnet v1 broker. It rejects unsupported required capabilities
+immediately after assembly, before broker construction/access, feed iteration,
+session callbacks or journal records. `LiveEngine.paper_capabilities()` lists what
+paper executes, and `LiveEngine.spot_testnet_capabilities()` what Testnet executes.
+Injecting any other broker does not opt it in. Paper needs `exchange="binance"`,
+`market="spot"` and `paper_ohlcv_realistic_v2` with leverage 1; anything else raises
+`ValueError` starting with `position management requires`. Paper timing is in the
+[runtime contract](runtime_contract.md), Testnet timing in the
+[Spot Testnet contract](spot_testnet_contract.md#position-management).
 
 The historical host owns next-available-open execution after the decision,
 position identity checks, pending-close lifecycle, partial-fill protection and

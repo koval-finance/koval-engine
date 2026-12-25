@@ -123,13 +123,14 @@ def test_first_testnet_order_is_the_first_paper_order(name):
     assert sent[0].metadata["decision_timestamp_ms"] == want["metadata"]["decision_timestamp_ms"]
 
 
-def test_testnet_advertises_exactly_the_added_capability():
+def test_testnet_advertises_exactly_what_it_executes():
     assert LiveEngine.spot_testnet_capabilities() == ExecutionCapabilities(
-        (1,), ("numeric_values_v1",)
+        (1,), ("numeric_values_v1", "optional_take_profit_v1", "position_exit_v1")
     )
-    assert LiveEngine.paper_capabilities() == ExecutionCapabilities(
-        (1,), ("numeric_values_v1", "runtime_boundaries_v1")
-    )
+    # Runtime boundaries are a paper contract: Testnet does not promise them.
+    assert set(LiveEngine.paper_capabilities().features) - set(
+        LiveEngine.spot_testnet_capabilities().features
+    ) == {"runtime_boundaries_v1"}
 
 
 def test_a_short_signal_never_reaches_the_venue_and_a_later_long_does():
@@ -183,9 +184,7 @@ def test_numeric_testnet_scope_is_the_paper_scope_without_a_cost_profile(overrid
     assert broker.calls == []
 
 
-@pytest.mark.parametrize(
-    "params", [{"trail_pct": 1.0}, {"take_profit_mode": "disabled"}, {"entry_type": "limit"}]
-)
+@pytest.mark.parametrize("params", [{"entry_type": "limit"}, {"leverage": 2}])
 @pytest.mark.parametrize("name", ["cross", "scoring"])
 def test_testnet_still_refuses_other_orders(name, params):
     graph = GRAPHS[name]()
@@ -233,9 +232,14 @@ def test_reports_name_testnet():
     ]
     unsupported = spot_execution_capabilities()["unsupported"]
     assert "numeric/state nodes" not in unsupported
-    assert {"production numeric/state nodes", "production scoring chain", "trailing"} <= {
-        *unsupported
-    }
+    assert {
+        "production numeric/state nodes",
+        "production scoring chain",
+        "production trailing",
+        "production disabled take profit",
+        "production position exits",
+    } <= {*unsupported}
+    assert not {"trailing", "position exits"} & {*unsupported}
 
 
 def test_a_short_signal_is_refused_before_the_host_admission_callback():

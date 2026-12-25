@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.12] - 2026-12-25
+
+### Added
+
+- The built-in paper broker runs `exec.position_exit` and
+  `take_profit_mode="disabled"`, alone and together with `trail_pct`. An exit is decided
+  on a closed candle and sold at the next open, where a stop or target that the open
+  already crossed comes first. `LiveEngine.paper_capabilities()` adds
+  `optional_take_profit_v1` and `position_exit_v1`. Both need Binance Spot and
+  `paper_ohlcv_realistic_v2` with leverage 1; anything else is refused with
+  `position management requires`.
+- An injected Spot Testnet v1 broker runs `trail_pct`, a disabled take profit and one
+  `exec.position_exit`, in every combination. `LiveEngine.spot_testnet_capabilities()`
+  adds the same two features.
+- `replace_spot_protection(intent, previous)` on the injected Spot broker (protocol
+  `TrailingSpotBroker`), required only when the graph has `trail_pct`. A broker without it
+  is refused with `missing Spot broker method`.
+- `LiveEngine.resume_spot(state, records)` continues a Testnet strategy after a restart.
+  It replays the session's records without a broker call and refuses a journal that the
+  strategy would not have written, with `strategy state differs from the journal`.
+- Journal records `position_exit_intent` and `position_exit_result`. A sale for a signal
+  has the fill role `flatten` with `metadata["kind"] == "signal"`, and its trade has the
+  reason `signal`. A failed stop replacement is an incident and a trade reason
+  `protection_replace_failed`.
+
+### Changed
+
+- `ProtectiveOrderIntent.target_client_order_id` and `target_price`, and
+  `SpotProtection.order_list_id`, `target_client_order_id` and `target_price`, are
+  `str | None`. All are `None` for a single stop, as is `BrokerOrderIntent.target_price`
+  of an entry without a target. Records of graphs with a target do not change.
+- `spot_execution_capabilities()["unsupported"]` names `production trailing`,
+  `production disabled take profit` and `production position exits` instead of
+  `trailing` and `position exits`.
+
+Limits: the Testnet tests use a scripted broker and prove no venue behavior. Production
+refuses all three features as before, and `restore_spot` still only supervises.
+
 ## [0.12.11] - 2026-12-25
 
 ### Added
@@ -723,7 +761,8 @@ First public release.
 - The MIT/GPL boundary is enforced by a test rather than by convention: no file in this package may import Backtrader.
 - Releases are published to PyPI through Trusted Publishing (OIDC) with PEP 740 attestations. No long-lived PyPI credential is used in CI.
 
-[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.11...HEAD
+[Unreleased]: https://github.com/koval-finance/koval-engine/compare/v0.12.12...HEAD
+[0.12.12]: https://github.com/koval-finance/koval-engine/compare/v0.12.11...v0.12.12
 [0.12.11]: https://github.com/koval-finance/koval-engine/compare/v0.12.10...v0.12.11
 [0.12.10]: https://github.com/koval-finance/koval-engine/compare/v0.12.9...v0.12.10
 [0.12.9]: https://github.com/koval-finance/koval-engine/compare/v0.12.8...v0.12.9

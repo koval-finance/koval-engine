@@ -13,7 +13,7 @@ import inspect
 import math
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
@@ -84,9 +84,23 @@ from koval.exchanges.execution_compatibility import compatibility_for
 from koval.exchanges.markets import canonical_market
 from koval.strategy.base.trade_setup import TradeSetup
 from koval.strategy.block_assembler import assemble_from_graph
+from koval.strategy.graph.execution_capabilities import (
+    OPTIONAL_TAKE_PROFIT_CAPABILITY,
+    POSITION_EXIT_CAPABILITY,
+)
 from koval.strategy.graph.values import VALUE_CAPABILITY, graph_required_history_bars
 
 _CONSTRUCTOR_RECORD_SINK = object()
+_POSITION_CAPABILITIES = frozenset({OPTIONAL_TAKE_PROFIT_CAPABILITY, POSITION_EXIT_CAPABILITY})
+_EXIT_COMPLETION = {
+    "signal": "signal",
+    "stop_loss": "stop_loss",
+    "take_profit": "take_profit",
+    "manual_close": "end_of_data",
+    # Injected Spot trades name the role or the recorded reason of their last sale.
+    "stop": "stop_loss",
+    "target": "take_profit",
+}
 
 
 def _synchronous_spot_callback(callback):
@@ -319,9 +333,28 @@ def _validate_numeric_scope(
             raise ValueError(f"{scope} requires {requirement}")
 
 
-def _validate_live_setup(setup: TradeSetup, *, expected_direction: str) -> None:
+def _validate_position_scope(config: LiveEngineConfig, profile: PaperExecutionProfile) -> None:
+    """Admit managed exits on paper only where the historical engine defines them."""
+    for accepted, requirement in (
+        (str(config.exchange or "").strip().lower() == "binance", "exchange binance"),
+        (str(config.market or "").strip().lower() == "spot", "market spot"),
+        (
+            profile.version == PAPER_REALISTIC_VERSION and profile.leverage == 1,
+            f"execution profile {PAPER_REALISTIC_VERSION} with leverage 1",
+        ),
+    ):
+        if not accepted:
+            raise ValueError(f"position management requires {requirement}")
+
+
+def _setup_target(setup: TradeSetup) -> float | None:
+    """The target price, or None when the graph disabled take profit."""
     if getattr(setup, "take_profit_mode", "bracket") == "disabled":
-        raise ValueError("live engine does not support optional_take_profit_v1")
+        return None
+    return float(setup.take_profit)
+
+
+def _validate_live_setup(setup: TradeSetup, *, expected_direction: str) -> None:
     if setup.direction != expected_direction:
         raise ValueError("invalid live trade setup: direction does not match the strategy signal")
     if setup.entry_type not in {"market", "limit", "stop"}:
@@ -329,27 +362,31 @@ def _validate_live_setup(setup: TradeSetup, *, expected_direction: str) -> None:
     try:
         entry_price = float(setup.entry_price)
         stop_loss = float(setup.stop_loss)
-        take_profit = float(setup.take_profit)
+        take_profit = _setup_target(setup)
         size = float(setup.size)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             "invalid live trade setup: entry, stop, target, and size are required"
         ) from exc
     if any(
-        not math.isfinite(value) or value <= 0
+        value is not None and (not math.isfinite(value) or value <= 0)
         for value in (entry_price, stop_loss, take_profit, size)
     ):
         raise ValueError(
             "invalid live trade setup: entry, stop, target, and size must be positive and finite"
         )
-    if expected_direction == "long" and not stop_loss < entry_price < take_profit:
+    if expected_direction == "long" and not _between(stop_loss, entry_price, take_profit):
         raise ValueError(
             "invalid live trade setup: long protection must satisfy stop < entry < target"
         )
-    if expected_direction == "short" and not take_profit < entry_price < stop_loss:
+    if expected_direction == "short" and not _between(take_profit, entry_price, stop_loss):
         raise ValueError(
             "invalid live trade setup: short protection must satisfy target < entry < stop"
         )
+
+
+def _between(low: float | None, value: float, high: float | None) -> bool:
+    return (low is None or low < value) and (high is None or value < high)
 
 
 def _validate_fill_against_protection(
@@ -359,18 +396,26 @@ def _validate_fill_against_protection(
         fill_price = float(fill.price)
         fill_quantity = float(fill.quantity)
         stop_loss = float(setup.stop_loss)
-        take_profit = float(setup.take_profit)
+        take_profit = _setup_target(setup)
     except (TypeError, ValueError) as exc:
         raise ValueError("entry fill is invalid or outside configured protection") from exc
     expected_side = "buy" if setup.direction == "long" else "sell"
     if (
         fill.side != expected_side
         or any(
-            not math.isfinite(value) or value <= 0
+            value is not None and (not math.isfinite(value) or value <= 0)
             for value in (fill_price, fill_quantity, stop_loss, take_profit)
         )
-        or (not paper_matched and fill.side == "buy" and not stop_loss < fill_price < take_profit)
-        or (not paper_matched and fill.side == "sell" and not take_profit < fill_price < stop_loss)
+        or (
+            not paper_matched
+            and fill.side == "buy"
+            and not _between(stop_loss, fill_price, take_profit)
+        )
+        or (
+            not paper_matched
+            and fill.side == "sell"
+            and not _between(take_profit, fill_price, stop_loss)
+        )
     ):
         raise ValueError("entry fill is invalid or outside configured protection")
 
@@ -496,14 +541,21 @@ class LiveEngine:
             raise ValueError(
                 "live engine does not support execution capabilities: " + ", ".join(sorted(missing))
             )
+        if not builtin_paper:
+            profile = None
+        elif broker is None:
+            profile = resolve_paper_profile(config.execution)
+        else:
+            profile = broker.profile
         if VALUE_CAPABILITY in required:
-            if not builtin_paper:
-                profile = None
-            elif broker is None:
-                profile = resolve_paper_profile(config.execution)
-            else:
-                profile = broker.profile
             _validate_numeric_scope(graph, config, profile)
+        if builtin_paper and required & _POSITION_CAPABILITIES:
+            _validate_position_scope(config, profile)
+        self._exits_on_signal = POSITION_EXIT_CAPABILITY in required
+        # The accepted exit request of the open position, until that position is flat.
+        self._position_exit_id: str | None = None
+        self._position_exit_count = 0
+        self._position_exit_bar: int | None = None
         self._strategy.config = {"symbol": config.symbol, "timeframe": config.timeframe}
         self._config = config
         self._terminal_policy: str | None = None
@@ -719,6 +771,7 @@ class LiveEngine:
         self._trade_id = 0
         self._pending_setup: TradeSetup | None = None
         self._open_setup: TradeSetup | None = None
+        self._wanted_stop: float | None = None
         self._open_entry_ts: int = 0
         self._open_entry_fill: Fill | None = None
         self._partial_exit_realized_pnl = 0.0
@@ -923,7 +976,7 @@ class LiveEngine:
             mark = self._spot_batch._mark
         return {
             **self._spot.ledger.snapshot(mark),
-            "entries_halted": self._spot.halted or not self._spot.ready,
+            "entries_halted": self._spot.entries_halted,
             "pending_entry": self._spot.pending,
             "quote_reserved": str(self._spot.quote_reserved),
             "available_quote_cash": None
@@ -1186,6 +1239,34 @@ class LiveEngine:
         finally:
             self._sync_spot_position()
         return self.spot_state
+
+    @serialized_spot(control=True)
+    def resume_spot(self, state: dict, records: Iterable[dict]) -> None:
+        """Continue a Spot Testnet strategy after a restart, on a fresh engine.
+
+        ``state`` is what ``restore_spot`` takes and ``records`` are all engine records of
+        the session in their order, from every earlier instance. The strategy is replayed
+        without a broker call or a new record. A decision, exit or stop that differs from
+        the recorded one raises ``ValueError`` and leaves this instance unusable; build
+        another one for ``restore_spot``. Then the account is reconciled, a recorded close
+        is finished, and an unfinished last candle is completed. No recorded order is
+        sent again. Entries stay halted while a sent entry is not closed.
+        """
+        from koval.engine.spot_resume import SpotReplay
+
+        self._require_legacy_spot()
+        if self._spot is None or self._spot.production:
+            raise ValueError("Spot Testnet broker required")
+        if not self._spot.untouched or self._primary_identity.as_dict()["row_count"]:
+            raise ValueError("Spot resume requires a fresh engine")
+        replay = SpotReplay(self, records)
+        replay.run(state)
+        self._journal.write("spot_restore", 0, {"source_checkpoint": state["archive_checkpoint"]})
+        try:
+            self._spot.resume(exiting=self._position_exit_id is not None)
+        finally:
+            self._sync_spot_position()
+        replay.finish()
 
     @serialized_spot(control=True)
     def restore_spot(self, state: dict | SpotArchiveInput) -> None:
@@ -1840,9 +1921,10 @@ class LiveEngine:
             else:
                 self._journal.write(kind, int(payload.get("timestamp_ms", 0)), payload)
         if kind == "trade":
-            self._strategy.on_close_position(self._trade_id, {"pnl": payload["pnl"]})
-            self._open_setup = None
+            self._close_spot_position(payload)
             self._emit(EventType.TRADE_CLOSED, payload)
+            if self._position_exit_id is not None:
+                self._complete_position_exit(*self._exit_completion(payload))
 
     def _spot_emit_owned(self, kind: str, payload: dict, *, _payload_json_depth=None) -> None:
         # Only SpotExecution's proved native projection uses this per-call
@@ -1872,7 +1954,7 @@ class LiveEngine:
 
     def _sync_spot_position(self) -> None:
         spot = self._spot
-        self._entries_halted = self._broker_entries_halted = spot.halted or not spot.ready
+        self._entries_halted = self._broker_entries_halted = spot.entries_halted
         self._external_entry_pending = spot.pending
         self._containment_attempted = spot.close_attempted
         self._containment_confirmed = spot.flat_confirmed if spot.close_attempted else None
@@ -1887,18 +1969,7 @@ class LiveEngine:
             and spot.entry_id
             and spot.entry_id not in spot.closed_entries
         ):
-            intent = spot.intents[spot.entry_id]
-            setup = TradeSetup(
-                "long",
-                position.entry_price,
-                float(intent.stop_price),
-                float(intent.target_price),
-                size=position.quantity,
-                entry_type="market",
-            )
-            self._trade_id += 1
-            self._open_setup = setup
-            self._strategy.on_open_position(self._trade_id, setup)
+            self._open_spot_position(position)
             self._emit(
                 EventType.TRADE_OPENED,
                 {
@@ -1909,6 +1980,27 @@ class LiveEngine:
             )
         if position is None:
             self._open_setup = None
+
+    def _close_spot_position(self, trade: dict) -> None:
+        self._strategy.on_close_position(self._trade_id, {"pnl": trade["pnl"]})
+        self._open_setup = None
+
+    def _open_spot_position(self, position) -> None:
+        intent = self._spot.intents[self._spot.entry_id]
+        target = intent.target_price
+        setup = TradeSetup(
+            "long",
+            position.entry_price,
+            float(intent.stop_price),
+            None if target is None else float(target),
+            size=position.quantity,
+            entry_type="market",
+            take_profit_mode="bracket" if target is not None else "disabled",
+        )
+        self._trade_id += 1
+        self._open_setup = setup
+        self._wanted_stop = None
+        self._strategy.on_open_position(self._trade_id, setup)
 
     @property
     def checkpoint(self) -> dict:
@@ -2062,7 +2154,15 @@ class LiveEngine:
         injected broker: ``spot_testnet_capabilities`` reports Spot Testnet, and
         every other transport refuses graphs that need a capability.
         """
-        return ExecutionCapabilities((1,), (VALUE_CAPABILITY, RUNTIME_BOUNDARIES_CAPABILITY))
+        return ExecutionCapabilities(
+            (1,),
+            (
+                VALUE_CAPABILITY,
+                OPTIONAL_TAKE_PROFIT_CAPABILITY,
+                POSITION_EXIT_CAPABILITY,
+                RUNTIME_BOUNDARIES_CAPABILITY,
+            ),
+        )
 
     @staticmethod
     def spot_testnet_capabilities() -> ExecutionCapabilities:
@@ -2071,7 +2171,9 @@ class LiveEngine:
         Hosts decide Testnet admission from this report. It describes the engine
         path, not a venue: the broker identity and order shape are checked separately.
         """
-        return ExecutionCapabilities((1,), (VALUE_CAPABILITY,))
+        return ExecutionCapabilities(
+            (1,), (VALUE_CAPABILITY, OPTIONAL_TAKE_PROFIT_CAPABILITY, POSITION_EXIT_CAPABILITY)
+        )
 
     @property
     def profile(self):
@@ -2307,9 +2409,7 @@ class LiveEngine:
             raise RuntimeError("Spot storage failed; restore a fresh engine")
         if self._spot is not None and self._spot.controls.terminal:
             return
-        candidate = _validate_ohlcv_row(
-            row, previous_timestamp_ms=None, timeframe=self._config.timeframe
-        )
+        candidate = self._validated_row(row)
         if self._last_input is not None and candidate[0] == self._last_input[0]:
             same = np.array_equal(candidate, self._last_input)
             self._journal.write(
@@ -2333,11 +2433,7 @@ class LiveEngine:
                     "received_timestamp_ms": int(candidate[0]),
                 },
             )
-        row = _validate_ohlcv_row(
-            row,
-            previous_timestamp_ms=self._window.ts[-1] if self._window.ts else None,
-            timeframe=self._config.timeframe,
-        )
+        row = self._next_row(row)
         ts, o, h, low, c, v = (int(row[0]), *(float(x) for x in row[1:6]))
         if self._boundaries is not None and not self._window.ts:
             if ts != self._boundaries.warmup_start_ms:
@@ -2348,14 +2444,10 @@ class LiveEngine:
             else "evaluation"
         )
         self._accept_input(row, phase=phase)
-        self._bar_index += 1
-        self._window.append(row)
-        if self._boundaries is not None and ts < self._boundaries.evaluation_start_ms:
-            self._warmup_identity.append(row)
+        if not self._advance(row, phase):
             self._journal.write("bar_processed", ts, {"phase": phase})
             self._finish_spot_batch_boundary()
             return
-        self._primary_identity.append(row)
         if bar_admission and not self._admit_spot_bar(ts, phase):
             # Input is retained; financial/strategy evaluation was deferred.
             return
@@ -2374,12 +2466,45 @@ class LiveEngine:
             self._on_paper_entry_rejected(rejection)
             entry_rejected = True
         self._poll_broker_fills()
+        self._mark_bar(row)
+        self._begin_decision(ts)
+        self._step_strategy()
+        self._act_on_decision(ts, c, entry_rejected=entry_rejected)
+        self._close_bar(row, phase)
+
+    def _validated_row(self, row: object) -> np.ndarray:
+        return _validate_ohlcv_row(
+            row, previous_timestamp_ms=None, timeframe=self._config.timeframe
+        )
+
+    def _next_row(self, row: object) -> np.ndarray:
+        return _validate_ohlcv_row(
+            row,
+            previous_timestamp_ms=self._window.ts[-1] if self._window.ts else None,
+            timeframe=self._config.timeframe,
+        )
+
+    def _advance(self, row: np.ndarray, phase: str) -> bool:
+        """Add one accepted candle to the window; False when it is only warmup."""
+        self._bar_index += 1
+        self._window.append(row)
+        evaluated = phase == "evaluation"
+        (self._primary_identity if evaluated else self._warmup_identity).append(row)
+        return evaluated
+
+    def _mark_bar(self, row: np.ndarray) -> None:
+        ts, o, h, low, c, v = (int(row[0]), *(float(x) for x in row[1:6]))
         self._account.on_bar(equity=self._broker_equity(), timestamp_ms=ts)
         self._inject_state(ts, o, h, low, c, v)
-        self._begin_decision(ts)
+
+    def _step_strategy(self) -> None:
         on_bar = getattr(self._strategy, "on_bar", None)
         if on_bar is not None:
             on_bar()
+
+    def _act_on_decision(self, ts: int, c: float, *, entry_rejected: bool = False) -> None:
+        if self._exits_on_signal:
+            self._handle_position_exit(ts)
         entry_canceled = False
         if (
             self._broker_position() is None
@@ -2396,6 +2521,8 @@ class LiveEngine:
         if (
             not entry_canceled
             and not entry_rejected
+            # The historical engine decides no entry on the candle that ends an exit.
+            and self._position_exit_bar != self._bar_index
             and self._broker_position() is None
             and not self._broker_pending()
             and not self._broker_entries_halted
@@ -2404,13 +2531,115 @@ class LiveEngine:
             self._try_enter(ts, c)
         elif self._broker_position() is not None:
             self._update_protection()
+
+    def _close_bar(self, row: np.ndarray, phase: str) -> None:
+        ts, o, h, low, c, v = (int(row[0]), *(float(x) for x in row[1:6]))
         self._emit_bar(ts, o, h, low, c, v)
         self._emit_status()
         self._journal.write("bar_processed", ts, {"phase": phase})
         self._finish_spot_batch_boundary()
 
+    def _position_exit_request(self):
+        """The strategy's request to sell the open position, unless one already waits."""
+        if self._position_exit_id is not None or self._broker_position() is None:
+            return None
+        if self._spot is not None and self._spot.protection is None:
+            return None  # only dust is left
+        request = self._strategy.get_position_exit_request()
+        return request if request is not None and request.position_id == self._trade_id else None
+
+    def _handle_position_exit(self, ts: int) -> None:
+        """Accept at most one closed-candle request to sell the open position."""
+        request = self._position_exit_request()
+        if request is None:
+            return
+        decided = ts + timeframe_ms(self._config.timeframe)
+        accepted = self._exit_intent(request)
+        self._position_exit_count += 1
+        self._position_exit_id = accepted["intent_id"]
+        self._journal.write("position_exit_intent", decided, accepted)
+        if self._spot is not None:
+            self._sell_on_signal()
+            return
+        if self._broker.pending_entry and not self._cancel_working_orders():
+            raise RuntimeError("the rest of the entry order could not be canceled")
+        self._broker.submit_exit(
+            BrokerOrderIntent(
+                session_id=self._session_id,
+                intent_id=self._position_exit_id,
+                client_order_id=make_client_order_id(
+                    self._session_id, self._position_exit_id, self._broker.target, "flatten"
+                ),
+                symbol=self._config.symbol,
+                side="sell",
+                order_type="market",
+                quantity=str(self._broker.position.quantity),
+                target=self._broker.target,
+                role="flatten",
+                metadata={"decision_timestamp_ms": decided},
+            )
+        )
+
+    def _exit_intent(self, request) -> dict:
+        return {
+            "intent_id": f"position-exit-{self._position_exit_count + 1}",
+            "decision_id": self._decision_id,
+            "position_id": request.position_id,
+            "status": "accepted",
+        }
+
+    @staticmethod
+    def _exit_completion(trade: dict) -> tuple[str, int]:
+        """The reason and time that a Spot trade record gives to an accepted exit."""
+        return _EXIT_COMPLETION.get(trade["reason"], "end_of_data"), trade["exit_timestamp_ms"]
+
+    def _sell_on_signal(self) -> None:
+        try:
+            self._spot.close("signal")
+        finally:
+            self._sync_spot_position()
+
+    def _complete_position_exit(self, reason: str, timestamp_ms: int) -> None:
+        """Record what closed a position whose sale the strategy had asked for."""
+        if self._position_exit_id is None:
+            return
+        self._journal.write(
+            "position_exit_result",
+            timestamp_ms,
+            {"intent_id": self._position_exit_id, "completion_reason": reason},
+        )
+        self._position_exit_id = None
+        self._position_exit_bar = self._bar_index
+
+    def _moved_spot_stop(self) -> str | None:
+        """Advance the trailing stop; None when the venue already holds that price."""
+        if self._spot.production:
+            return None
+        price = self._strategy.on_sl_update(self._trade_id)
+        if price is not None:
+            self._wanted_stop = price
+        # The strategy names a new stop once; a venue that did not take it is asked again.
+        return None if self._wanted_stop is None else self._spot.next_stop(self._wanted_stop)
+
+    def _raise_spot_stop(self, stop_price: str) -> None:
+        try:
+            failure = self._spot.raise_stop(stop_price)
+        finally:
+            self._sync_spot_position()
+        if failure is not None:
+            self._on_incident(
+                {
+                    "session_id": self._session_id,
+                    "type": "protection_replace_failed",
+                    "payload": {"error": safe_exception_message(failure)},
+                }
+            )
+
     def _update_protection(self) -> None:
         if self._spot is not None:
+            stop_price = self._moved_spot_stop()
+            if stop_price is not None:
+                self._raise_spot_stop(stop_price)
             return
         # Snapshot both hooks before touching either leg of a possible OCO pair.
         new_sl = self._strategy.on_sl_update(self._trade_id)
@@ -2449,8 +2678,8 @@ class LiveEngine:
                     actual_target = ack.metadata.get("target_price", actual_target)
                 self._open_setup.take_profit = float(actual_target)
 
-    def _begin_decision(self, ts: int) -> None:
-        self._decision_context = {
+    def _decision_facts(self, ts: int) -> dict:
+        return {
             "version": "koval_decision_context_v1",
             "bar_timestamp_ms": ts,
             "decision_timestamp_ms": ts + timeframe_ms(self._config.timeframe),
@@ -2460,6 +2689,9 @@ class LiveEngine:
             "account": asdict(self._account.snapshot()),
             "indicators": None,
         }
+
+    def _begin_decision(self, ts: int) -> None:
+        self._decision_context = self._decision_facts(ts)
         self._decision_id = self._journal.write(
             "decision", ts + timeframe_ms(self._config.timeframe), self._decision_context
         )
@@ -2468,55 +2700,19 @@ class LiveEngine:
     def _try_enter(self, ts: int, close: float) -> None:
         if self._decision_context is None or self._decision_context["bar_timestamp_ms"] != ts:
             self._begin_decision(ts)
-        direction = None
-        if self._strategy.should_long():
-            direction = "long"
-        elif self._strategy.should_short():
-            direction = "short"
-        self._entries_halted = self._strategy.was_blocked()
+        direction, setup = self._decide_entry()
         if direction is None:
             self._journal.write(
                 "decision_result",
                 ts + timeframe_ms(self._config.timeframe),
-                {"decision_id": self._decision_id, "outcome": "no_entry"},
+                self._entry_result(None, None),
             )
             return
-        if not self._strategy._execute_filters():  # noqa: SLF001 - own brain, mirrors bt_adapter
+        if setup is None:
             self._emit(EventType.FILTER_REJECTED, {"direction": direction})
             return
-        setup = self._strategy.go_long() if direction == "long" else self._strategy.go_short()
-        # Cash Spot cannot open a short, and the scoring chain has no direction gate.
-        # A short with a wide target has no valid bracket, so refuse it unchecked.
-        refused_short = direction == "short" and self._broker.target == SPOT_TESTNET
-        if not refused_short:
-            _validate_live_setup(setup, expected_direction=direction)
-        side = "buy" if direction == "long" else "sell"
-        intent_id = f"entry-{self._bar_index}-{self._trade_id + 1}"
-        client_order_id = make_client_order_id(
-            self._session_id,
-            intent_id,
-            self._spot.id_namespace if self._spot is not None else self._broker.target,
-            "entry",
-        )
-        intent = BrokerOrderIntent(
-            session_id=self._session_id,
-            intent_id=intent_id,
-            client_order_id=client_order_id,
-            symbol=self._config.symbol,
-            side=side,
-            order_type=setup.entry_type,
-            quantity=str(setup.size),
-            price=str(setup.entry_price),
-            stop_price=str(setup.stop_loss),
-            target_price=str(setup.take_profit),
-            target=self._broker.target,
-            metadata={
-                "risk_budget": abs(float(setup.entry_price) - float(setup.stop_loss))
-                * float(setup.size),
-                "decision_timestamp_ms": ts + timeframe_ms(self._config.timeframe),
-            },
-        )
-        if self._spot_testnet_entry_admission is not None and not refused_short:
+        intent = self._entry_intent(setup, ts)
+        if self._spot_testnet_entry_admission is not None and not self._refused_short(setup):
             # This host hook has read-only authority. A deferred signal is not
             # a persisted order intent, reservation, or attempted venue mutation.
             admitted = self._spot_testnet_entry_admission(deepcopy(intent))
@@ -2526,44 +2722,108 @@ class LiveEngine:
                 self._journal.write(
                     "decision_result",
                     ts + timeframe_ms(self._config.timeframe),
-                    {
-                        "decision_id": self._decision_id,
-                        "outcome": "no_entry",
-                        "reason": "entry_market_not_ready",
-                    },
+                    self._deferred_entry_result(),
                 )
                 return
         self._journal.write(
             "decision_result",
             ts + timeframe_ms(self._config.timeframe),
-            {
-                "decision_id": self._decision_id,
-                "outcome": "entry",
-                "direction": direction,
-                "intent_id": intent.intent_id,
-                "why_entry": list(setup.why_entry),
+            self._entry_result(intent, setup),
+        )
+        if self._spot is not None:
+            self._submit_spot_entry(intent, setup)
+        else:
+            self._submit_entry(intent, setup, ts, close)
+
+    def _decide_entry(self) -> tuple[str | None, TradeSetup | None]:
+        """Ask the strategy for a direction and its setup; a filter refuses the setup."""
+        direction = None
+        if self._strategy.should_long():
+            direction = "long"
+        elif self._strategy.should_short():
+            direction = "short"
+        self._entries_halted = self._strategy.was_blocked()
+        if direction is None or not self._strategy._execute_filters():  # noqa: SLF001 - own brain, mirrors bt_adapter
+            return direction, None
+        setup = self._strategy.go_long() if direction == "long" else self._strategy.go_short()
+        if not self._refused_short(setup):
+            _validate_live_setup(setup, expected_direction=direction)
+        return direction, setup
+
+    def _refused_short(self, setup: TradeSetup) -> bool:
+        # Cash Spot cannot open a short, and the scoring chain has no direction gate.
+        # A short with a wide target has no valid bracket, so refuse it unchecked.
+        return setup.direction == "short" and self._broker.target == SPOT_TESTNET
+
+    def _entry_result(self, intent: BrokerOrderIntent | None, setup: TradeSetup | None) -> dict:
+        if intent is None or setup is None:
+            return {"decision_id": self._decision_id, "outcome": "no_entry"}
+        return {
+            "decision_id": self._decision_id,
+            "outcome": "entry",
+            "direction": setup.direction,
+            "intent_id": intent.intent_id,
+            "why_entry": list(setup.why_entry),
+        }
+
+    def _deferred_entry_result(self) -> dict:
+        return {
+            "decision_id": self._decision_id,
+            "outcome": "no_entry",
+            "reason": "entry_market_not_ready",
+        }
+
+    def _entry_intent(self, setup: TradeSetup, ts: int) -> BrokerOrderIntent:
+        side = "buy" if setup.direction == "long" else "sell"
+        intent_id = f"entry-{self._bar_index}-{self._trade_id + 1}"
+        client_order_id = make_client_order_id(
+            self._session_id,
+            intent_id,
+            self._spot.id_namespace if self._spot is not None else self._broker.target,
+            "entry",
+        )
+        return BrokerOrderIntent(
+            session_id=self._session_id,
+            intent_id=intent_id,
+            client_order_id=client_order_id,
+            symbol=self._config.symbol,
+            side=side,
+            order_type=setup.entry_type,
+            quantity=str(setup.size),
+            price=str(setup.entry_price),
+            stop_price=str(setup.stop_loss),
+            target_price=None if setup.take_profit is None else str(setup.take_profit),
+            target=self._broker.target,
+            metadata={
+                "risk_budget": abs(float(setup.entry_price) - float(setup.stop_loss))
+                * float(setup.size),
+                "decision_timestamp_ms": ts + timeframe_ms(self._config.timeframe),
             },
         )
-        if refused_short:
+
+    def _submit_spot_entry(self, intent: BrokerOrderIntent, setup: TradeSetup) -> None:
+        if self._refused_short(setup):
             self._emit_entry_rejected(setup, "spot_short_unsupported")
             return
-        if self._spot is not None:
-            if self._spot.production:
-                intent = replace(
-                    intent, metadata={**intent.metadata, "spot_context": self._spot.context}
-                )
-            if not self._spot.affordable(intent):
-                # Refused before any venue effect, with the same outcome as paper.
-                self._emit_entry_rejected(setup, "insufficient_margin")
-                return
-            try:
-                self._spot.submit(intent)
-                if not self._spot.halted:
-                    self._emit_entry_placed(setup)
-                self._spot.poll()
-            finally:
-                self._sync_spot_position()
+        if self._spot.production:
+            intent = replace(
+                intent, metadata={**intent.metadata, "spot_context": self._spot.context}
+            )
+        if not self._spot.affordable(intent):
+            # Refused before any venue effect, with the same outcome as paper.
+            self._emit_entry_rejected(setup, "insufficient_margin")
             return
+        try:
+            self._spot.submit(intent)
+            if not self._spot.halted:
+                self._emit_entry_placed(setup)
+            self._spot.poll()
+        finally:
+            self._sync_spot_position()
+
+    def _submit_entry(
+        self, intent: BrokerOrderIntent, setup: TradeSetup, ts: int, close: float
+    ) -> None:
         self._on_order_intent(_intent_to_dict(intent))
         self._decision_context["why_entry"] = list(setup.why_entry)
         self._pending_decision_context = deepcopy(self._decision_context)
@@ -2948,11 +3208,16 @@ class LiveEngine:
             self._broker.target,
             "stop",
         )
-        target_client_order_id = make_client_order_id(
-            self._session_id,
-            f"protect-{self._trade_id}",
-            self._broker.target,
-            "target",
+        target_price = setup.take_profit if target_price is None else target_price
+        target_client_order_id = (
+            None
+            if target_price is None
+            else make_client_order_id(
+                self._session_id,
+                f"protect-{self._trade_id}",
+                self._broker.target,
+                "target",
+            )
         )
         intent = ProtectiveOrderIntent(
             session_id=self._session_id,
@@ -2963,7 +3228,7 @@ class LiveEngine:
             side=fill.side,
             quantity=str(fill.quantity),
             stop_price=str(setup.stop_loss if stop_price is None else stop_price),
-            target_price=str(setup.take_profit if target_price is None else target_price),
+            target_price=None if target_price is None else str(target_price),
             target=self._broker.target,
         )
         self._on_audit(
@@ -2995,7 +3260,7 @@ class LiveEngine:
         expected_client_order_ids = {
             intent.stop_client_order_id,
             intent.target_client_order_id,
-        }
+        } - {None}
         confirmed_client_order_ids = {
             ack.client_order_id for ack in acks if ack.status in {"accepted", "filled"}
         }
@@ -3043,6 +3308,7 @@ class LiveEngine:
                 reference_id=self._last_entry_client_order_id,
             )
         self._strategy.on_close_position(self._trade_id, {"pnl": record["pnl"]})
+        self._complete_position_exit(_EXIT_COMPLETION.get(fill.kind, fill.kind), fill.timestamp_ms)
         self._open_setup = None
         self._open_entry_fill = None
         self._partial_exit_realized_pnl = 0.0
@@ -3068,6 +3334,7 @@ class LiveEngine:
         reason = {
             "stop_loss": "sl",
             "take_profit": "tp",
+            "signal": "signal",
             "manual_close": "manual",
             "liquidation": "liquidation",
         }.get(fill.kind, "other")
@@ -3121,6 +3388,7 @@ class LiveEngine:
             "exit_reason_text": {
                 "stop_loss": "Stop Loss",
                 "take_profit": "Take Profit",
+                "signal": "Signal",
                 "manual_close": "Session stop",
                 "liquidation": "Liquidation",
             }.get(fill.kind, "Other"),

@@ -9,9 +9,10 @@ advertise it explicitly; an entry-capable plugin is not sufficient.
 MIT LiveEngine runs these graphs on the built-in paper broker and on an explicitly
 injected Spot Testnet v1 broker.
 `LiveEngine.paper_capabilities() -> ExecutionCapabilities` reports what the paper broker
-executes, currently contract 1 with `numeric_values_v1` and `runtime_boundaries_v1`.
+executes: contract 1 with `numeric_values_v1`, `optional_take_profit_v1`,
+`position_exit_v1` and `runtime_boundaries_v1`.
 `LiveEngine.spot_testnet_capabilities() -> ExecutionCapabilities` reports contract 1 with
-`numeric_values_v1`. Every other injected broker, including sandbox and production,
+the first three. Every other injected broker, including sandbox and production,
 still refuses the capability before broker/feed/session effects. Numeric paper scope
 matches the historical one:
 `exchange="binance"`, `market="spot"`, no `higher_timeframe`, the

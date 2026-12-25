@@ -288,7 +288,13 @@ def test_execution_proxy_reproduces_the_historical_trades(name, proxy, expected)
 
 def test_paper_advertises_exactly_what_it_executes():
     assert LiveEngine.paper_capabilities() == ExecutionCapabilities(
-        (1,), ("numeric_values_v1", "runtime_boundaries_v1")
+        (1,),
+        (
+            "numeric_values_v1",
+            "optional_take_profit_v1",
+            "position_exit_v1",
+            "runtime_boundaries_v1",
+        ),
     )
 
 
@@ -323,7 +329,7 @@ def test_injected_transport_refuses_numeric_graphs_without_touching_the_broker()
     assert touched == []
 
 
-def test_numeric_support_does_not_admit_position_exit():
+def test_a_numeric_position_exit_is_admitted_only_on_binance_spot():
     leave = [
         (block("below", "fact.compare", operator="lt"), edge("close", "value", "below", "left")),
         (block("leave", "policy.from_condition"), edge("ema", "value", "below", "right")),
@@ -331,9 +337,10 @@ def test_numeric_support_does_not_admit_position_exit():
     ]
     graph = numeric_graph("cross", tail=leave)
     graph["connections"].append(edge("leave", "policy", "exit", "condition"))
-    with pytest.raises(ValueError, match="position_exit_v1") as refused:
-        LiveEngine(graph, config())
-    assert "numeric_values_v1" not in str(refused.value)
+    LiveEngine(graph, config())
+    for overrides in ({"exchange": "whitebit"}, {"market": "future"}):
+        with pytest.raises(ValueError, match="requires (exchange binance|market spot)"):
+            LiveEngine(graph, config(**overrides))
 
 
 @pytest.mark.parametrize(

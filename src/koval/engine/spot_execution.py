@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, fields, replace
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
+from itertools import pairwise
 from types import MethodType
 
 from koval.engine.broker import BrokerOrderIntent, ProtectiveOrderIntent
@@ -196,9 +197,16 @@ class SpotExecution:
         self.quote_reserved = decimal_value("0")
         self._outside_bracket = False
         self._close_id = None
+        self._close_reason: str | None = None
+        # A recorded replacement stays unproven until its reply is validated:
+        # the venue may still hold the protection it was meant to replace.
+        self._replacement_unproven = False
         self.closed_entries: set[str] = set()
         self.cycle_baseline = {"realized": "0", "fees": "0", "event_count": 0}
         self.restored = False
+        # Set by a resume that found an unfinished position; cleared by a confirmed flat.
+        self.inhibited = False
+        self._replayed_incomplete: set[str] = set()
         self.controls = SpotControls(self)
         self._admit_phase = admit_phase
 
@@ -362,6 +370,10 @@ class SpotExecution:
             return hasher(preimage, _native_depth=_json_depth)
         return hasher(preimage)
 
+    @property
+    def entries_halted(self) -> bool:
+        return self.halted or self.inhibited or not self.ready
+
     @spot_decimal_context
     def affordable(self, intent: BrokerOrderIntent) -> bool:
         """Local cash check at the decision price; no venue price is implied."""
@@ -385,20 +397,11 @@ class SpotExecution:
         self._validate_context(intent.metadata.get("spot_context"))
         quantity = decimal_value(intent.quantity, positive=True)
         price = decimal_value(intent.price, positive=True)
-        stop = decimal_value(intent.stop_price, positive=True)
-        target = decimal_value(intent.target_price, positive=True)
-        if not stop < price < target or quantity * price > self.ledger.cash:
+        if not _inside(intent, price) or quantity * price > self.ledger.cash:
             raise ValueError("invalid Spot bracket or insufficient quote cash")
         self.flat_confirmed = False
         try:
-            self.cycle_baseline = {
-                "realized": str(self.ledger.realized),
-                "fees": str(self.ledger.valued_fees),
-                "event_count": len(self.ledger.events),
-            }
-            self._outside_bracket = False
-            self._close_id = None
-            self.close_attempted = False
+            self._begin_cycle()
             self._write("order_intent", asdict(intent))
             self.intents[intent.client_order_id] = deepcopy(intent)
             self.entry_id = intent.client_order_id
@@ -411,6 +414,17 @@ class SpotExecution:
         except Exception:
             self._halt()
             raise
+
+    def _begin_cycle(self):
+        self.cycle_baseline = {
+            "realized": str(self.ledger.realized),
+            "fees": str(self.ledger.valued_fees),
+            "event_count": len(self.ledger.events),
+        }
+        self._outside_bracket = False
+        self._close_id = None
+        self._close_reason = None
+        self.close_attempted = False
 
     def _ack(self, ack, intent):
         if (
@@ -425,6 +439,8 @@ class SpotExecution:
         self.order_acks.append(asdict(ack))
 
     def _known_role(self, client_id):
+        if client_id is None:  # an absent target has no order
+            return None
         if client_id in self.intents:
             return self.intents[client_id].role
         for intent in self.protection_intents:
@@ -434,6 +450,13 @@ class SpotExecution:
                 return "target"
         return None
 
+    def _attributed(self, fill):
+        """Name why the engine sold on every fill of that sale, whoever reports it."""
+        intent = self.intents.get(fill.client_order_id) if isinstance(fill, SpotFill) else None
+        if intent is None or "kind" not in intent.metadata:
+            return fill
+        return replace(fill, metadata={**fill.metadata, "kind": intent.metadata["kind"]})
+
     @spot_decimal_context
     def _consume(self, fills, *, _incomplete=None):
         # Hosts order execution deltas causally. Zero-quantity OCO terminal
@@ -442,6 +465,7 @@ class SpotExecution:
         # last delta in this batch is not "filled" is actually left incomplete.
         incomplete = set() if _incomplete is None else _incomplete
         for fill in fills:
+            fill = self._attributed(fill)
             if (
                 not isinstance(fill, SpotFill)
                 or fill.session_id != self.session_id
@@ -504,11 +528,7 @@ class SpotExecution:
                 self.halted = True
             if fill.role == "entry" and decimal_value(fill.quantity or "0"):
                 intent = self.intents[fill.client_order_id]
-                if (
-                    not decimal_value(intent.stop_price)
-                    < decimal_value(fill.price)
-                    < decimal_value(intent.target_price)
-                ):
+                if not _inside(intent, decimal_value(fill.price)):
                     self._outside_bracket = True
         if incomplete and _incomplete is None:
             self.halted = True
@@ -519,8 +539,10 @@ class SpotExecution:
         The step comes from this cycle's acknowledged protection. Without one,
         a remainder stays ordinary unprotected exposure.
         """
-        intent = self.protection_intents[-1] if self.protection_intents else None
         ack = self.protection_acks[-1] if self.protection_acks else None
+        intent = (
+            self._venue_intent(ack.get("stop_client_order_id")) if isinstance(ack, dict) else None
+        )
         if (
             not ack
             or intent is None
@@ -536,7 +558,7 @@ class SpotExecution:
             protection = SpotProtection(**ack)
             _, _, step = self._protection_terms(
                 protection,
-                (protection.stop_client_order_id, protection.target_client_order_id),
+                _order_ids(protection),
                 coverage_quantity=decimal_value(intent.quantity, positive=True),
             )
         except (KeyError, TypeError, ValueError, RuntimeError):
@@ -625,6 +647,8 @@ class SpotExecution:
             and not self.pending
             and not report.unknown_request_ids
         )
+        if self.flat_confirmed:
+            self.inhibited = False
         self._record_report(report)
         self.dust_only = self._only_dust(report)
         if self.dust_only:
@@ -740,38 +764,59 @@ class SpotExecution:
             self._halt()
             raise
 
+    def _venue_intent(self, stop_client_order_id):
+        """The protection the venue may hold: the latest, or the one it failed to replace."""
+        if not self.protection_intents:
+            return None
+        latest = self.protection_intents[-1]
+        if (
+            self._replacement_unproven
+            and latest.metadata.get("replaces") == stop_client_order_id
+            and latest.stop_client_order_id != stop_client_order_id
+        ):
+            return next(
+                i
+                for i in reversed(self.protection_intents)
+                if i.stop_client_order_id == stop_client_order_id
+            )
+        return latest
+
     @spot_decimal_context
     def _protection_terms(self, protection, open_order_ids, *, coverage_quantity):
         if not isinstance(protection, SpotProtection) or not self.protection_intents:
             raise RuntimeError("Spot linked protection unavailable")
         self._validate_context(protection.context)
-        intent = self.protection_intents[-1]
+        intent = self._venue_intent(protection.stop_client_order_id)
+        single = intent.target_client_order_id is None
         if (
             intent.entry_client_order_id != self.entry_id
             or protection.session_id != self.session_id
             or protection.symbol != self.identity.symbol
-            or not protection.order_list_id
+            or (protection.order_list_id is not None if single else not protection.order_list_id)
             or protection.stop_client_order_id != intent.stop_client_order_id
             or protection.target_client_order_id != intent.target_client_order_id
             or protection.stop_client_order_id == protection.target_client_order_id
-            or set(open_order_ids) != {intent.stop_client_order_id, intent.target_client_order_id}
+            or (protection.target_price is None) is not single
+            or set(open_order_ids) != set(_order_ids(intent))
         ):
             raise RuntimeError("invalid Spot linked protection identity or prices")
         stop = decimal_value(protection.stop_price, positive=True)
-        target = decimal_value(protection.target_price, positive=True)
         tick = decimal_value(protection.price_tick)
-        requested_stop = decimal_value(intent.stop_price, positive=True)
-        requested_target = decimal_value(intent.target_price, positive=True)
-        if tick:
-            valid_prices = (
-                stop % tick == 0
-                and target % tick == 0
-                and 0 <= stop - requested_stop < tick
-                and 0 <= requested_target - target < tick
-            )
-        else:
-            valid_prices = stop == requested_stop and target == requested_target
-        if not valid_prices or not stop < self.ledger.cost / self.ledger.quantity < target:
+
+        def rounded(price, difference):
+            return price % tick == 0 and 0 <= difference < tick if tick else difference == 0
+
+        levels = [stop]
+        valid = rounded(stop, stop - decimal_value(intent.stop_price, positive=True))
+        if "replaces" not in intent.metadata:
+            # Only the first stop must lie below the cost: a moved one may lock in a profit.
+            levels.append(self.ledger.cost / self.ledger.quantity)
+        if not single:
+            target = decimal_value(protection.target_price, positive=True)
+            requested = decimal_value(intent.target_price, positive=True)
+            valid = valid and rounded(target, requested - target)
+            levels.append(target)
+        if not valid or any(low >= high for low, high in pairwise(levels)):
             raise RuntimeError("Spot protection changes requested price rules")
         quantity = decimal_value(protection.quantity, positive=True)
         dust = decimal_value(protection.dust_quantity)
@@ -807,7 +852,9 @@ class SpotExecution:
             make_client_order_id(
                 self.session_id, f"spot-protection-{number}", self.id_namespace, "stop"
             ),
-            make_client_order_id(
+            None
+            if entry.target_price is None
+            else make_client_order_id(
                 self.session_id, f"spot-protection-{number}", self.id_namespace, "target"
             ),
             self.identity.symbol,
@@ -829,24 +876,7 @@ class SpotExecution:
         self._write("spot_protection_intent", asdict(intent))
         self.protection_intents.append(intent)
         try:
-            ack = self._external_call(self.broker.place_spot_protection, intent)
-            self._validate_context(ack.context)
-            self._write("spot_protection_ack", asdict(ack))
-            self.protection_acks.append(asdict(ack))
-            self._validate_protection(ack, (ack.stop_client_order_id, ack.target_client_order_id))
-            if self._admit_phase is not None:
-                self._admit_phase("protection_confirmation")
-            # Reconciliation may already contain executions newer than the receipt.
-            report = self._report()
-            if self.production and report.unknown_request_ids:
-                raise RuntimeError("Spot protection outcome unknown; observation required")
-            if self.flat_confirmed:
-                self.protection = None
-                return
-            self._validate_protection(report.protection, report.open_order_ids)
-            if report.protection.order_list_id != ack.order_list_id:
-                raise RuntimeError("Spot protection acknowledgement disagrees with reconciliation")
-            self.protection = report.protection
+            self._confirm(self._external_call(self.broker.place_spot_protection, intent))
         except SpotPhasePending:
             raise
         except Exception:
@@ -854,9 +884,95 @@ class SpotExecution:
                 self.close()
             raise
 
-    def close(self):
-        """One recorded emergency/stop attempt; only fresh evidence proves flat."""
-        self.halted = True
+    def _confirm(self, ack):
+        """Record and prove a protection reply before it counts as working."""
+        if not isinstance(ack, SpotProtection):
+            raise RuntimeError("Spot protection reply is not a SpotProtection")
+        self._validate_context(ack.context)
+        self._write("spot_protection_ack", asdict(ack))
+        self.protection_acks.append(asdict(ack))
+        self._validate_protection(ack, _order_ids(ack))
+        if self._admit_phase is not None:
+            self._admit_phase("protection_confirmation")
+        # Reconciliation may already contain executions newer than the receipt.
+        report = self._report()
+        if self.production and report.unknown_request_ids:
+            raise RuntimeError("Spot protection outcome unknown; observation required")
+        if self.flat_confirmed:
+            self.protection = None
+            return
+        self._validate_protection(report.protection, report.open_order_ids)
+        if report.protection.order_list_id != ack.order_list_id:
+            raise RuntimeError("Spot protection acknowledgement disagrees with reconciliation")
+        self.protection = report.protection
+
+    @spot_decimal_context
+    def next_stop(self, price) -> str | None:
+        """The stop a venue can hold for this price, or None when the working one stays."""
+        working = self.protection
+        if working is None:
+            return None
+        stop, tick = decimal_value(price, positive=True), decimal_value(working.price_tick)
+        if tick:
+            stop = (stop / tick).to_integral_value(ROUND_CEILING) * tick
+        if stop <= decimal_value(working.stop_price):
+            return None
+        if working.target_price is not None and stop >= decimal_value(working.target_price):
+            return None  # the market is at the target, which is already working
+        return format(stop, "f")
+
+    def raise_stop(self, stop_price: str) -> Exception | None:
+        """Replace the working protection by the same one with a higher stop.
+
+        Returns what made the replacement fail after the position was sold instead.
+        """
+        working = self.protection
+        previous = self._venue_intent(working.stop_client_order_id)
+        number = len(self.protection_intents) + 1
+
+        def client_id(role):
+            return make_client_order_id(
+                self.session_id, f"spot-protection-{number}", self.id_namespace, role
+            )
+
+        intent = replace(
+            previous,
+            stop_client_order_id=client_id("stop"),
+            target_client_order_id=None if previous.target_price is None else client_id("target"),
+            quantity=str(self.ledger.quantity),
+            stop_price=stop_price,
+            metadata={"replaces": working.stop_client_order_id},
+        )
+        self._write("spot_protection_intent", asdict(intent))
+        self.protection_intents.append(intent)
+        self._replacement_unproven = True
+        try:
+            reply = self._external_call(self.broker.replace_spot_protection, intent, working)
+            if reply is not None:
+                self._replacement_unproven = False
+                self._confirm(reply)
+                self._save()
+                return None
+        except Exception as exc:
+            if self.persistence_failed:
+                raise
+            self.close("protection_replace_failed")
+            return exc
+        # Nothing was placed: fresh evidence decides whether the previous one still works.
+        self.poll()
+        return None
+
+    def close(self, reason: str | None = None):
+        """One recorded stop attempt; only fresh evidence proves flat.
+
+        A ``signal`` is the strategy's own exit: once flat, entries are allowed as
+        they are after a target. Every other close leaves them halted.
+        """
+        if self._close_reason is None:
+            self._close_reason = reason
+        signal = reason == "signal"
+        if not signal:
+            self.halted = True
         self.ready = False
         if self.persistence_failed:
             raise RuntimeError("Spot storage failed; host reconciliation required")
@@ -872,7 +988,13 @@ class SpotExecution:
                 if before.unknown_request_ids:
                     raise RuntimeError("Spot request outcome unknown; closure unconfirmed")
             if not self.close_attempted and not self.dust_only:
-                self._write("spot_cancel_all", {"symbol": self.identity.symbol})
+                self._write(
+                    "spot_cancel_all",
+                    {
+                        "symbol": self.identity.symbol,
+                        **({"reason": self._close_reason} if self._close_reason else {}),
+                    },
+                )
                 self.close_attempted = True
                 self._external_call(self.broker.cancel_all, self.identity.symbol, self.session_id)
             report = self._report()
@@ -883,9 +1005,7 @@ class SpotExecution:
             ):
                 raise RuntimeError("Spot cancellation unconfirmed; closure unconfirmed")
             if self.flat_confirmed or self.dust_only:
-                self.protection = None
-                self.uncertain = False
-                self._save()
+                self._closed(signal)
                 return
             # A previously submitted exit is never blindly submitted again.
             if self._close_id is None:
@@ -903,7 +1023,10 @@ class SpotExecution:
                     str(self.ledger.quantity),
                     self.identity.target,
                     role="flatten",
-                    metadata={"spot_context": deepcopy(self.context)} if self.production else {},
+                    metadata={
+                        **({"spot_context": deepcopy(self.context)} if self.production else {}),
+                        **({"kind": self._close_reason} if self._close_reason else {}),
+                    },
                 )
                 self._write("order_intent", asdict(intent))
                 self.intents[client_id] = intent
@@ -915,12 +1038,23 @@ class SpotExecution:
             report = self._report()
             if not self.flat_confirmed and not self.dust_only:
                 raise RuntimeError("Spot closure unconfirmed")
-            self.protection = None
-            self.uncertain = False
-            self._save()
+            self._closed(signal)
         except Exception:
             self._halt()
             raise
+
+    def _closed(self, signal):
+        self.protection = None
+        self.uncertain = False
+        self._close_reason = None
+        if signal and self.flat_confirmed:
+            self.ready = True
+            self.close_attempted = False
+        self._save()
+
+    def _exit_reason(self, fill):
+        intent = self.intents.get(fill.client_order_id)
+        return fill.role if intent is None else intent.metadata.get("kind", fill.role)
 
     @spot_decimal_context
     def _complete_trade(self):
@@ -962,7 +1096,7 @@ class SpotExecution:
             "commission": float(fees),
             "valuation_complete": not unknown,
             "unvalued_fee_assets": unknown,
-            "reason": sells[-1].role,
+            "reason": self._exit_reason(sells[-1]),
             "entry_timestamp_ms": buys[0].timestamp_ms,
             "exit_timestamp_ms": sells[-1].timestamp_ms,
             "flat_confirmed": self.flat_confirmed,
@@ -1099,6 +1233,7 @@ class SpotExecution:
             "close_id": self._close_id,
             "closed_entries": sorted(self.closed_entries),
             "cycle_baseline": self.cycle_baseline,
+            **({"close_reason": self._close_reason} if self._close_reason else {}),
             **(
                 {
                     "context": self.context,
@@ -1159,8 +1294,7 @@ class SpotExecution:
                 state[key] = copied(state[key])
         return state
 
-    def restore(self, state):
-        """Restore durable facts only. A separate fresh reconcile is mandatory."""
+    def _check_binding(self, state):
         if (
             state.get("version") != (2 if self.production else 1)
             or state.get("identity") != asdict(self.identity)
@@ -1169,6 +1303,132 @@ class SpotExecution:
             or decimal_value(state.get("capital")) != self.ledger.capital
         ):
             raise ValueError("Spot restore binding mismatch")
+
+    @property
+    def untouched(self) -> bool:
+        return self.last_report is None and not (
+            self.intents or self.ledger.events or self.restored or self.persistence_failed
+        )
+
+    @spot_decimal_context
+    def apply_record(self, kind, payload):
+        """Apply one recorded fact during a replay; the caller has muted the writes."""
+        if kind == "order_intent":
+            intent = _only(BrokerOrderIntent, payload)
+            if intent.role == "entry":
+                self._begin_cycle()
+                self.entry_id, self.pending = intent.client_order_id, True
+            else:
+                self._close_id = intent.client_order_id
+            self.intents[intent.client_order_id] = intent
+        elif kind == "order_ack":
+            self.order_acks.append(payload)
+            rejected = payload["status"] == "rejected"
+            self.halted = self.halted or (rejected and payload["client_order_id"] == self.entry_id)
+        elif kind == "fill":
+            self._consume([_fill(payload)], _incomplete=self._replayed_incomplete)
+        elif kind == "trade":
+            self.closed_entries.add(payload["entry_client_order_id"])
+        elif kind == "spot_protection_intent":
+            intent = _only(ProtectiveOrderIntent, payload)
+            self.protection_intents.append(intent)
+            self._replacement_unproven = "replaces" in intent.metadata
+        elif kind == "spot_protection_ack":
+            if self._known_role(payload["stop_client_order_id"]) != "stop":
+                raise ValueError("a stop was confirmed that no record ordered")
+            self.protection_acks.append(payload)
+            self._replacement_unproven = False
+        elif kind == "spot_reconciliation":
+            self._apply_report(payload)
+        elif kind == "spot_cancel_entry":
+            self.cancel_attempted.add(payload["client_order_id"])
+        elif kind == "spot_cancel_all":
+            self.close_attempted, self._close_reason = True, payload.get("reason")
+            self.halted = self.halted or self._close_reason != "signal"
+        elif kind == "spot_halt":
+            self.halted, self.halt_reason = True, payload["reason"]
+        elif kind == "spot_state":
+            self.close_attempted = payload["close_attempted"]
+            self._close_reason = payload.get("close_reason")
+
+    def _apply_report(self, payload):
+        self.halted = self.halted or bool(self._replayed_incomplete)
+        self._replayed_incomplete.clear()
+        self.pending = bool(payload["pending_entry_ids"])
+        self.protection = None
+        if payload["protection"] is None:
+            return
+        protection = SpotProtection(**payload["protection"])
+        try:
+            self._validate_protection(protection, payload["open_order_ids"])
+        except RuntimeError:
+            return  # refused then as well; the records that follow say what was done
+        self.protection = protection
+
+    def adopt(self, state):
+        """Accept the host's state after a replay rebuilt this execution from records.
+
+        Every replayed order and fill must be in it unchanged. It may hold more: a host
+        completes it with orders whose records were lost. ``resume`` records those.
+
+        Entries stay halted for every reason the records hold. A halt that only followed
+        an unrecorded error, such as a lost connection, ends with the fresh evidence.
+        """
+        self._check_binding(state)
+        replayed, extra = self.export_state(), {}
+        for name, key in (
+            ("intents", "client_order_id"),
+            ("protection_intents", "stop_client_order_id"),
+            ("events", "event_id"),
+        ):
+            offered = {value[key]: value for value in state[name]}
+            for value in replayed[name]:
+                match = offered.pop(value[key], None)
+                if match is None or content_sha256(match) != content_sha256(value):
+                    raise ValueError(f"the state has another {name} entry {value[key]}")
+            extra[name] = list(offered.values())
+        if any(value["role"] == "entry" for value in extra["intents"]):
+            raise ValueError("the journal has no record of an entry")
+        self._recovered = extra
+        self.inhibited = self.entry_id is not None and self.entry_id not in self.closed_entries
+
+    def resume(self, *, exiting):
+        """Continue an adopted state on fresh venue evidence.
+
+        A recorded close is finished: cancelling twice is harmless, and a recorded sale
+        is never sent again.
+        """
+        if exiting and not self.close_attempted:
+            self._close_reason = "signal"
+        for value in self._recovered["protection_intents"]:
+            self._write("spot_protection_intent", value)
+            self.apply_record("spot_protection_intent", value)
+        for value in self._recovered["intents"]:
+            if self._close_reason:
+                value = {**value, "metadata": {**value["metadata"], "kind": self._close_reason}}
+            self._write("order_intent", value)
+            self.apply_record("order_intent", value)
+            self.close_attempted = True
+        try:
+            self._consume([_fill(value) for value in self._recovered["events"]])
+        except Exception:
+            self._halt()
+            raise
+        self.uncertain, self.ready = False, True
+        if self.ledger.quantity and (self.close_attempted or exiting):
+            if self._close_id is None:
+                self.close_attempted = False
+            self.close(self._close_reason)
+        else:
+            if self._close_reason == "signal":
+                self.close_attempted, self._close_reason = False, None
+            self.poll()
+        # The account is proved; what may not enter again is halted, not unready.
+        self.ready = True
+
+    def restore(self, state):
+        """Restore durable facts only. A separate fresh reconcile is mandatory."""
+        self._check_binding(state)
         if self.intents or self.ledger.events:
             raise ValueError("Spot restore requires a fresh engine")
         self._halt()
@@ -1196,12 +1456,15 @@ class SpotExecution:
                 if intent.target != self.identity.target or intent.session_id != self.session_id:
                     raise ValueError("Spot restore intent identity mismatch")
         self.protection_intents = [ProtectiveOrderIntent(**i) for i in state["protection_intents"]]
+        self._replacement_unproven = bool(
+            self.protection_intents and "replaces" in self.protection_intents[-1].metadata
+        )
+        self._close_reason = state.get("close_reason")
         self.entry_id = state["entry_id"]
         self.close_attempted = state["close_attempted"]
         self.cancel_attempted = set(state["cancel_attempted"])
         for event in state["events"]:
-            value = {**event, "fees": tuple(SpotFee(**fee) for fee in event["fees"])}
-            fill = SpotFill(**value)
+            fill = _fill(event)
             self._validate_context(fill.metadata.get("spot_context"))
             if (
                 self._known_role(fill.client_order_id) != fill.role
@@ -1214,6 +1477,28 @@ class SpotExecution:
                 self.halted = True
         # Restart always halts additions. Reconciliation can recover protection;
         # only explicit flat resume can authorize new entries.
+
+
+def _only(kind, value: dict):
+    """Build a contract object from a record, without the archive's own fields."""
+    return kind(**{f.name: value[f.name] for f in fields(kind) if f.name in value})
+
+
+def _fill(value: dict) -> SpotFill:
+    return _only(SpotFill, {**value, "fees": tuple(SpotFee(**fee) for fee in value["fees"])})
+
+
+def _order_ids(protection) -> tuple[str, ...]:
+    """Client order IDs of a protection or its intent; a single stop has one."""
+    ids = (protection.stop_client_order_id, protection.target_client_order_id)
+    return ids if ids[1] is not None else ids[:1]
+
+
+def _inside(intent: BrokerOrderIntent, price) -> bool:
+    """Whether a price lies strictly between the stop and the optional target."""
+    if not decimal_value(intent.stop_price, positive=True) < price:
+        return False
+    return intent.target_price is None or price < decimal_value(intent.target_price, positive=True)
 
 
 _SPOT_JSON_METHODS = tuple(

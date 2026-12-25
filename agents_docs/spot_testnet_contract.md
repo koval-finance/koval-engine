@@ -38,12 +38,13 @@ durable callbacks and fresh account reconciliation are additional gates.
   The host must retain the original evidence clocks, enforce all venue and
   ownership checks, and bind any one-use readiness evidence to the exact
   subsequently persisted intent before `submit_entry` can dispatch.
-- Only market BUY, long-only, leverage one, one position, fixed linked SELL
-  stop/target protection. Both legacy fixed-bracket graphs and native
+- Only market BUY, long-only, leverage one, one position, protected by one SELL stop
+  with an optional linked target. Both legacy fixed-bracket graphs and native
   `exec.order_constructor` graphs are accepted. Every direction gate in the graph
   must be long-only. See [Signal graphs](#signal-graphs) for what may drive the order.
-  Dynamic/trailing/breakeven protection, disabled TP, signal exits, extra
-  execution nodes and higher timeframes fail explicitly. Other existing
+  `trail_pct`, a disabled take profit and one `exec.position_exit` are accepted; see
+  [Position management](#position-management). `dynamic_exit.*` blocks, any other
+  execution node and higher timeframes fail explicitly. Other existing
   Paper/Futures graphs retain their existing policy.
 - Instrument metadata, balance attribution, Testnet-only endpoints, redirects,
   credentials, Decimal filters/rounding, durable IDs, fill deduplication,
@@ -53,7 +54,7 @@ durable callbacks and fresh account reconciliation are additional gates.
 ## Signal graphs
 
 A Testnet session runs the whole strategy with its own signal. The accepted graphs
-differ only in *when* they enter; the order is always the one above.
+differ only in *when* they enter and leave; the entry is always the one above.
 
 - **Numeric, condition and level graphs**: `source.value`, `fact.compare`,
   `fact.cross`, `fact.distance`, `policy.from_condition`, `state.condition_hold`,
@@ -83,14 +84,53 @@ recording an order intent or calling the broker. The session stays healthy and a
 long can enter, even when the refused short would have a target at or below zero: its
 bracket is never checked, because it is never an order.
 
-Limits of this support:
+## Position management
+
+`trail_pct`, `take_profit_mode="disabled"` and one `exec.position_exit` run alone and in
+every combination. The last two require `optional_take_profit_v1` and `position_exit_v1`,
+which `spot_testnet_capabilities()` reports. On every closed candle with an open position
+the engine polls fills, evaluates the strategy once, then handles an exit request or,
+without one, a stop update. Late candles do the same; only entries go through
+`spot_testnet_entry_admission`.
+
+**No target.** The entry intent has `target_price=None`. Protection is one SELL stop:
+`target_client_order_id` and `target_price` of the intent are `None`, and so are
+`order_list_id`, `target_client_order_id` and `target_price` of `SpotProtection`. One open
+order is then complete protection.
+
+**Trailing stop.** The strategy's new stop is rounded up to the acknowledged `price_tick`.
+A stop that is not above the working one sends nothing, so the working stop never falls.
+Otherwise the engine records a `spot_protection_intent` with the next number, the same
+target and `metadata["replaces"]` = the client ID of the previous stop, calls
+`replace_spot_protection(intent, previous)`, records `spot_protection_ack` and checks the
+reply against the new prices. Only the first stop must be below the average entry; later
+ones must be below the target.
+
+- `None` means that nothing was placed. The previous protection stays the working one and
+  fills are polled at once: an execution is accounted as usual. If the previous protection
+  still works, the engine asks again on later candles until the host closes.
+- An exception or a reply that does not match closes the position through the ordinary
+  close path. `protection_replace_failed` is the `reason` of `spot_cancel_all` and of the
+  trade, `metadata["kind"]` of the SELL, and an `incident` with the error. Entries stay
+  halted.
+
+**Position exit.** The engine records `position_exit_intent`, then `spot_cancel_all` with
+reason `signal`, cancels protection and sells in the same candle. If the account shows that
+protection was executed, it sells nothing. `position_exit_result` names what ended the
+position: `signal`, `stop_loss`, `take_profit` or `end_of_data` for any other close. The
+fill has the role `flatten` with `metadata["kind"]` `signal`, and the trade has the reason
+`signal`. Once flat is confirmed the session continues as after a target: no entry on this
+candle, and a later one can enter. Paper sells at the next open instead, so its next
+entry can come one candle later. An exit that could not be confirmed halts entries.
+
+Limits of signal graphs and position management:
 
 - The engine tests use a scripted broker. They prove the decision and its order, and no
   venue behavior.
 - Testnet candles are not real market candles. A Testnet session shows that the path
   works, not how the strategy performs.
-- Production v2 still refuses numeric, condition and level graphs, and a scoring chain
-  without a direction gate.
+- Production v2 still refuses numeric, condition and level graphs, a scoring chain
+  without a direction gate, and everything in this section.
 
 ## Public broker methods
 
@@ -99,7 +139,8 @@ Limits of this support:
 | `submit_entry(BrokerOrderIntent) -> BrokerOrderAck` | Market BUY. Round base quantity down as venue filters require; never increase it. An acknowledgement is not an execution delta. No blind retries. |
 | `poll_fills(session_id) -> list[SpotFill]` | Ordered new execution deltas and terminal events, attributed to saved client IDs. Can repeat identical events. |
 | `cancel_entry(symbol, session_id, client_order_id) -> None` | Cancel only the unfilled entry remainder. Return is not proof of cancellation; engine reconciles next. |
-| `place_spot_protection(ProtectiveOrderIntent) -> SpotProtection` | One linked SELL OCO list for the confirmed net inventory. `side="sell"`, `reduce_only=False`: do not send a Futures reduce-only parameter. |
+| `place_spot_protection(ProtectiveOrderIntent) -> SpotProtection` | One linked SELL OCO list for the confirmed net inventory, or one SELL stop when the intent has no target. `side="sell"`, `reduce_only=False`: do not send a Futures reduce-only parameter. |
+| `replace_spot_protection(ProtectiveOrderIntent, SpotProtection) -> SpotProtection \| None` | Required only for `trail_pct` (protocol `TrailingSpotBroker`). Cancel the second argument and place the first. `None` when nothing was placed: the previous protection was executed, or the price is already at the new stop and the host wants an exit. |
 | `reconcile_spot(session_id, intents) -> SpotReconciliation` | Fresh complete venue evidence, including executions racing reads/cancellation. The host also restores saved protection IDs from the journal. |
 | `cancel_all(symbol, session_id) -> list[BrokerOrderAck]` | Cancel only session-owned working orders. Receipts do not prove cancellation. |
 | `submit_exit(BrokerOrderIntent) -> BrokerOrderAck` | Engine-recorded market SELL with role `flatten`, exact remaining inventory and stable client ID; host may round down, leaving visible dust. |
@@ -191,7 +232,8 @@ appear in open orders; unknown or retired-cycle open orders halt the session.
 its freshness against Binance. A stale/cached response must never be marked
 complete. Include all fills up to that acquisition before reporting balances.
 
-`SpotProtection` fields: `session_id`, `symbol`, nonempty venue `order_list_id`,
+`SpotProtection` fields for a linked pair (a single stop has `None` for the list and
+the target): `session_id`, `symbol`, nonempty venue `order_list_id`,
 engine-requested `stop_client_order_id` and `target_client_order_id`, actual
 `quantity`, `stop_price`, `target_price`, optional `dust_quantity`, `dust_reason`,
 `quantity_step` and `price_tick` (numeric defaults `"0"`). Both child IDs must
@@ -324,7 +366,7 @@ Each engine construction uses a new archive segment ID, avoiding journal record
 and fill ID reuse after restart; `spot_restore` links the prior checkpoint.
 Fill callbacks and their journal payloads carry the same segment-scoped
 `fill_id`; the venue `event_id` remains the stable execution deduplication key.
-The engine restores confirmed ledger facts without evaluating historical entries
+`restore_spot` restores confirmed ledger facts without evaluating historical entries
 or sending orders. A new reconciliation must agree exactly with cash/base and prove current
 protection. Pending entries and unprotected restored inventory prevent preflight;
 use public supervision/closure with explicit host reconciliation to contain them.
@@ -346,3 +388,39 @@ published package independently before operating a gateway.
 
 Update this file when: the injected Spot port, accounting, lifecycle, rounding,
 callback ordering or recovery scope changes.
+
+## Continuing the strategy after a restart
+
+`restore_spot` supervises without a strategy. `resume_spot` continues it:
+
+```python
+resumed = LiveEngine(graph, config, broker=gateway, session_id=session_id, on_record=append)
+resumed.resume_spot(saved_state, engine_records)
+```
+
+Build the engine with the same graph, config and warmup. Pass the state that
+`restore_spot` takes, with its `archive_checkpoint`, and every engine record of the session
+in order, from all earlier engine instances. The host first asks the venue about its orders,
+as for `restore_spot`; the state may contain orders and fills whose records were lost, except
+an entry. The engine records those again.
+
+The engine verifies each segment's hash chain and replays every candle through the
+strategy, applying recorded fills and protection at their recorded place. It calls no
+broker method and writes no record. Every decision context, entry, position exit and stop
+must equal the recorded one. A difference raises `ValueError` starting with
+`strategy state differs from the journal`; that engine instance is then unusable, and a new
+one can still `restore_spot`.
+
+After the replay the engine writes `spot_restore`, polls and reconciles, and then:
+
+- A recorded close is finished. Its cancellation is repeated, its SELL never is.
+- A last candle without `bar_processed` is evaluated or completed once. An order already
+  recorded for it is not sent again: an entry that was recorded but never reached the venue
+  is not bought later.
+- Entries stay halted until a sent entry is closed. They also stay halted for a reason that
+  the records hold: `spot_halt`, a close other than `signal`, a rejected or incomplete entry,
+  dust or an unvalued fee. A halt that only followed an unrecorded error, such as a lost connection,
+  ends here.
+
+The next candle continues the session, and `reconcile_spot()` is not needed. An error from
+the broker after the replay leaves the engine halted for supervision, as in a running session.
