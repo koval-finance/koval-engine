@@ -5,18 +5,28 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "koval-engine"
 version = "0.12.13"
-description = "Open engine for building and validating trading strategies: backtest, paper, and sandbox execution and explicit host-owned Spot ports. No production transport."
+description = "Open-source Python engine for trading strategies as typed dataflow graphs: validate, paper-trade, run on a testnet, and backtest through plugins. No built-in production trading transport."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Koval Contributors" }]
 keywords = [
-    "trading",
-    "backtesting",
     "algorithmic-trading",
+    "backtesting",
+    "binance",
+    "crypto-trading",
+    "cryptocurrency",
+    "dataflow",
+    "dca",
+    "grid-trading",
     "paper-trading",
+    "python",
     "quantitative-finance",
+    "technical-analysis",
+    "trading-bot",
+    "trading-engine",
+    "trading-strategies",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

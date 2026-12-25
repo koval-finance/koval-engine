@@ -6,15 +6,26 @@ import re
 import tomllib
 from pathlib import Path
 
+from koval.strategy.graph.registry import get_all_nodes
+from koval.strategy.registry import BLOCK_CATALOG
+
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 
+def _project() -> dict:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+
 def _project_version() -> str:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    return str(project["project"]["version"])
+    return str(_project()["version"])
+
+
+def _readme_status() -> str:
+    readme = README.read_text(encoding="utf-8")
+    return readme.split("\n## Status\n", 1)[1].split("\n## ", 1)[0]
 
 
 def test_readme_does_not_make_unscoped_execution_model_claims():
@@ -89,6 +100,31 @@ def test_readme_names_the_current_minor_series():
     minor_series = version.rsplit(".", 1)[0]
 
     assert f"`{minor_series}.x` series" in readme
+
+
+def test_readme_status_describes_only_the_current_release():
+    """Status is rewritten at each release; the history belongs to CHANGELOG.md."""
+    versions = set(re.findall(r"\b\d+\.\d+\.\d+\b", _readme_status()))
+
+    assert versions == {_project_version()}
+
+
+def test_readme_counts_match_the_catalogues():
+    readme = README.read_text(encoding="utf-8")
+
+    assert re.findall(r"(\d+) blocks\b", readme) == [str(len(BLOCK_CATALOG))]
+    assert re.findall(r"(\d+) typed nodes\b", readme) == [str(len(get_all_nodes()))]
+
+
+def test_project_metadata_fits_the_github_about_panel():
+    """The release process copies these two fields to the repository's About panel."""
+    project = _project()
+    keywords = project["keywords"]
+
+    assert len(project["description"]) <= 350
+    assert len(keywords) <= 20
+    assert len(set(keywords)) == len(keywords)
+    assert [k for k in keywords if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", k)] == []
 
 
 def test_public_docstrings_do_not_claim_legacy_validation_is_unchanged():

@@ -22,7 +22,7 @@ depth. Load only what the task calls for.
 | [testing.md](testing.md) | suite layout, markers, what "tested" means |
 | [code_style.md](code_style.md) | conventions ruff cannot enforce |
 | [exchanges_and_data.md](exchanges_and_data.md) | adapters, cache, sandbox brokers, safety posture |
-| [release_process.md](release_process.md) | version truth, changelog gate, the tag pipeline |
+| [release_process.md](release_process.md) | version truth, changelog gate, the tag pipeline, README and About panel rules |
 | [troubleshooting.md](troubleshooting.md) | dated failure memory |
 | [glossary.md](glossary.md) | what this codebase means by its words |
 
@@ -36,7 +36,7 @@ depth. Load only what the task calls for.
 | Paper profiles, fills, or live-engine accounting | [architecture.md](architecture.md), then [exchanges_and_data.md](exchanges_and_data.md) |
 | Test failure or unexpected behaviour | [troubleshooting.md](troubleshooting.md), then [testing.md](testing.md) |
 | Anything touching safety or licensing | [invariants.md](invariants.md) — before writing code |
-| Cutting a release | [release_process.md](release_process.md) |
+| Cutting a release, or editing the README or About panel | [release_process.md](release_process.md) |
 | Unfamiliar term | [glossary.md](glossary.md) |
 
 ## Cold-session reading order

@@ -95,13 +95,55 @@ suite validates request/response behavior, but does not replace an authenticated
 supervised testnet smoke run. No release claim should imply production fills
 were validated by mocks. Record outstanding downstream acceptance explicitly.
 
+## Public page
+
+A visitor sees the README, the About panel (description, website, topics) and the
+latest release first. All three describe the current release.
+
+README content:
+
+- **Status is a snapshot.** Name the current version and the `X.Y.x` series, and
+  update the "What runs where" table when a broker gains or loses a feature. Rewrite
+  the section at each release; never append "Version X adds ..." paragraphs. History
+  belongs to `CHANGELOG.md`.
+- **Limits stay visible.** State what is simulated, what the host must supply and what
+  was tested only with a scripted broker. Check each table cell against the code or a
+  contract document before changing it.
+- **Details live in `agents_docs/`.** The README gets one line and a link in its
+  Documentation table. A new public document gets a row there.
+- Every command in the README must work with the published package. Links are absolute
+  because PyPI shows the same file, so do not use GitHub-only syntax such as alerts or
+  Mermaid.
+
+Style, for the README and release notes: plain English for a reader who has never seen
+the project, short sentences, sentence-case headings, tables for comparisons, no emojis,
+no marketing claims, no internal planning terms.
+
+The About panel has one source, `pyproject.toml`: `description` is the description and
+`keywords` are the topics. Change them there first. After the release is published, a
+repository admin, or an agent that the owner asked to do it, copies them to GitHub:
+
+```bash
+REPO=koval-finance/koval-engine
+field() { .venv/bin/python -c "import json, tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; print($1)"; }
+gh repo edit "$REPO" --description "$(field "p['description']")" --homepage "$(field "p['urls']['Homepage']")"
+field "json.dumps({'names': p['keywords']})" | gh api -X PUT "repos/$REPO/topics" --input -
+```
+
+[`tests/test_release_docs.py`](../tests/test_release_docs.py) pins the version in Status,
+the block and node counts, absolute links and the GitHub size limits. It cannot see the
+live About panel or judge the table, so check those by eye.
+
 ## Checklist before suggesting a tag
 
 1. `./scripts/verify.sh` exits 0.
-2. The `pyproject.toml` version and the changelog heading agree.
+2. The `pyproject.toml` version and the changelog heading agree, and the README follows
+   [Public page](#public-page).
 3. `git status --porcelain` shows nothing unexpected, and `git ls-files`
    shows no private path (the public-surface guard also pins this).
 4. Stop. Suggest the tag commands; the owner runs them.
+5. After the release is published, compare the About panel with `pyproject.toml`
+   (`gh repo view --json description,homepageUrl,repositoryTopics`) and sync it.
 
 Update this file when: the workflow stages change, the version source moves,
-or the changelog convention changes.
+the changelog convention changes, or the public page gets a new part.

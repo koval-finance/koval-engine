@@ -12,9 +12,8 @@ industry usage; the definitions here win inside this repository.
 - **Graph** — a strategy expressed as JSON: nodes, parameters, and edges.
   Assembled into a runnable strategy by
   `src/koval/strategy/block_assembler.py`.
-- **Domain** — the rank band a node belongs to. Five are author-facing —
-  FACT, STATE, POLICY, INTERPRETATION, EXECUTION (FACT and STATE share a
-  rank) — plus an internal `SOURCE` band for market data. See
+- **Domain** — the rank band a node belongs to: SOURCE, FACT, STATE, POLICY,
+  INTERPRETATION or EXECUTION (FACT and STATE share a rank). See
   [graph_contracts.md](graph_contracts.md).
 - **Entity** — a typed value travelling on a graph edge, defined in
   `src/koval/strategy/graph/entities.py`.
@@ -36,7 +35,7 @@ industry usage; the definitions here win inside this repository.
 - **Containment** — the fail-safe response to a partially filled sandbox
   entry: close what filled rather than adopt an unprotected position.
 - **Sandbox** — a venue's non-production environment (Binance Futures
-  testnet). The only kind of live execution this package can reach.
+  testnet). The only kind of venue execution this package can reach by itself.
 - **Paper** — simulated execution against `PaperBroker` with deterministic
   OHLC-bar fills; no venue involved at all.
 - **Chronological arrays** — every series a helper receives is oldest-first,

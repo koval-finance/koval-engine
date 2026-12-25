@@ -38,7 +38,7 @@ Four guard tests protect properties that are easy to break by accident. If one f
 | Guard | Rule |
 |---|---|
 | `tests/test_license_boundary.py` | No file may import `backtrader`, `koval.adapters.backtrader`, or `koval_backtrader`. The core is MIT; the Backtrader engine is GPL-3.0 and ships as a separate package. An import here would relicense the core. |
-| `tests/safety/` | No code path may reach a real-money trading endpoint. Only `paper` and `binance_sandbox` are allowlisted modes. |
+| `tests/safety/` | No built-in transport may reach a production trading endpoint. Only `paper` and `binance_sandbox` are allowlisted modes. |
 | `tests/test_public_surface.py` | Certain paths must never be tracked by git. |
 | `tests/test_public_language.py` | No references to private planning documents in the published tree. |
 

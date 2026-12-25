@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+
+- The README is shorter: Status describes only the current release and has a table of
+  what runs on each broker. The details moved to `agents_docs/`.
+- The package description and keywords now match the GitHub About panel. The release
+  process has rules that keep the README and the panel current.
+
 ## [0.12.13] - 2026-12-25
 
 ### Added

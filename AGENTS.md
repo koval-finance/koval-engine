@@ -88,6 +88,13 @@ Tests mirror this layout under `tests/`.
 
 Full workflow: [agents_docs/agent_workflow.md](agents_docs/agent_workflow.md).
 
+## Public GitHub page
+
+The README, the About panel and the release notes are the project's front page.
+Keep them accurate in the same change that makes them outdated, and check them at
+every release. The rules for content, style and the About panel are in
+[the release process](agents_docs/release_process.md#public-page).
+
 ## Where to read next
 
 | Task | Read first |
@@ -95,5 +102,6 @@ Full workflow: [agents_docs/agent_workflow.md](agents_docs/agent_workflow.md).
 | Add or change a block | [agents_docs/adding_a_block.md](agents_docs/adding_a_block.md) |
 | Graph engine or validation | [agents_docs/graph_contracts.md](agents_docs/graph_contracts.md) |
 | Exchanges, cache, or brokers | [agents_docs/exchanges_and_data.md](agents_docs/exchanges_and_data.md) |
+| README, About panel or a release | [agents_docs/release_process.md](agents_docs/release_process.md) |
 | Safety or licensing | [agents_docs/invariants.md](agents_docs/invariants.md) |
 | Everything else | [agents_docs/README.md](agents_docs/README.md) |

@@ -207,6 +207,21 @@ its position has closed or been replaced. Entry/exit queries and `on_bar` share
 one evaluation per candle. Repeated queries are intents, not acknowledgements:
 the execution host owns pending-close deduplication and fills.
 
+A minimal exit branch beside a native entry graph closes the long when the close
+is below the 50-period EMA:
+
+```json
+{
+  "blocks": [
+    {"id": "ema_exit", "type": "policy.ema_trend", "params": {"period": 50, "direction": "bearish"}},
+    {"id": "close_long", "type": "exec.position_exit", "params": {}}
+  ],
+  "connections": [
+    {"from": "ema_exit", "from_port": "policy", "to": "close_long", "to_port": "condition"}
+  ]
+}
+```
+
 ### Optional take-profit
 
 `exec.order_constructor` adds `take_profit_mode: Literal["bracket", "disabled"]`
@@ -217,6 +232,15 @@ target. Non-null `tp_pct`, request `target_price`, or setup `take_profit`
 conflicts with disabled and fails validation. Initial stop/sizing are unchanged.
 This mode is authored on the native constructor; legacy exit blocks and the
 discrete pricing pipeline retain bracket semantics.
+
+Constructor parameters without a target:
+
+```json
+{"sl_pct": 2.0, "risk_reward": 2.0, "tp_pct": null, "risk_pct": 1.0, "leverage": 1.0, "entry_type": "market", "take_profit_mode": "disabled"}
+```
+
+With close 100 and account value 10,000, the long `OrderRequest` has stop 98,
+quantity 50 and `target_price=None`. The default bracket gives target 104 here.
 
 Missing and explicit bracket are omitted from constructor parameter and
 OrderRequest dumps, preserving old JSON, normalized graph/default hashes and
@@ -251,8 +275,7 @@ Injecting any other broker does not opt it in. Paper needs `exchange="binance"`,
 The historical host owns next-available-open execution after the decision,
 position identity checks, pending-close lifecycle, partial-fill protection and
 exit evidence attribution. The MIT executor does not simulate fills or certify
-those behaviors. See [runtime requirements](runtime_contract.md) and
-[public usage](../README.md).
+those behaviors. See [runtime requirements](runtime_contract.md).
 
 `koval.strategy.graph.series.strategy_indicator_series` is the public derived
 chart API. It resolves saved graph defaults and uses the node formulas with the
