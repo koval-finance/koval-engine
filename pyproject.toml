@@ -39,7 +39,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "numpy>=1.26",
+    "numpy>=2.4.6",
     "pandas>=2.2",
     "pyarrow>=15.0",
     "portalocker>=2.8",
