@@ -43,7 +43,7 @@ dependencies = [
     "pandas>=2.2",
     "pyarrow>=15.0",
     "portalocker>=2.8",
-    "pydantic>=2.7",
+    "pydantic>=2.14.4",
     "requests>=2.31",
 ]
 
